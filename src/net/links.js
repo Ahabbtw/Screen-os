@@ -129,6 +129,9 @@ function onLink(link, ip) {
 
 const isPrivate = (ip) => /^(10|127)\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\.|^169\.254\.|^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip);
 
+// Adapters that only ever reach programs on this same computer.
+const INSIDE_ONLY = /\((wsl|nat|default switch)|virtualbox|vmware|docker|loopback/i;
+
 /** May `remote` talk to us over `link`? Never lets in the wider internet. */
 function mayConnect(link, remote) {
   return onLink(link, remote) || (link.route === 'network' && isPrivate(link.address) && isPrivate(remote));
@@ -139,32 +142,36 @@ function mayConnect(link, remote) {
  *  - Thunderbolt/USB4, or Ethernet with a self-assigned 169.254.x.x address (no router,
  *    so just the two computers), is a direct cable.
  *  - Wi-Fi or Ethernet with a normal address is a shared network.
- *  - VPNs, virtual machines and the like are ignored.
+ *  - Virtual and unusual adapters are used only when there is nothing else, because on some
+ *    PCs (with Hyper-V, for example) the real network hides behind one.
  * `pending` is true while a USB4 link is up but has no IPv4 address yet.
  */
 function pickLinks(interfaces, adapters) {
   const links = [];
+  const lastResort = [];
   let pending = false;
   for (const [name, addresses] of Object.entries(interfaces)) {
     const external = addresses.filter((a) => !a.internal);
     if (!external.length) continue;
     const adapter = adapters.find((a) => a.name === name) ||
       adapters.find((a) => a.mac && a.mac !== '00:00:00:00:00:00' && external.some((e) => e.mac === a.mac));
-    if (!adapter || adapter.kind === 'other') continue;
+    if (!adapter) continue;
     const ipv4 = external.filter((a) => a.family === 'IPv4' || a.family === 4);
     if (adapter.kind === 'usb4' && !ipv4.length) pending = true;
     for (const a of ipv4) {
       const cable = adapter.kind === 'usb4' || (adapter.kind === 'wired' && isLinkLocal(a.address));
       if (!cable && isLinkLocal(a.address)) continue; // Wi-Fi that hasn't really connected
-      links.push({
+      const link = {
         name, label: adapter.label, kind: adapter.kind, route: cable ? 'cable' : 'network',
         address: a.address, netmask: a.netmask, broadcast: broadcastOf(a.address, a.netmask),
-      });
+      };
+      if (adapter.kind !== 'other') links.push(link);
+      else if (isPrivate(a.address) && !INSIDE_ONLY.test(`${name} ${adapter.label}`)) lastResort.push(link);
     }
   }
   const order = (l) => (l.kind === 'usb4' ? 0 : l.route === 'cable' ? 1 : l.kind === 'wifi' ? 2 : 3);
   links.sort((x, y) => order(x) - order(y));
-  return { links, pending };
+  return { links: links.length ? links : lastResort, pending };
 }
 
 /** Used only when the operating system refuses to describe its adapters. */

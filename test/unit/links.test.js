@@ -95,6 +95,18 @@ test('Ethernet is a cable without a router and a network with one', () => {
   assert.deepEqual(route('169.254.3.4'), ['cable']);
 });
 
+test('a virtual adapter is used only when it is the only way out', () => {
+  const adapters = parseWindowsAdapters(JSON.stringify([
+    { Name: 'vEthernet (External)', InterfaceDescription: 'Hyper-V Virtual Ethernet Adapter #2', NdisPhysicalMedium: 0, Virtual: true },
+    { Name: 'vEthernet (Default Switch)', InterfaceDescription: 'Hyper-V Virtual Ethernet Adapter', NdisPhysicalMedium: 0, Virtual: true },
+    { Name: 'Wi-Fi', InterfaceDescription: 'Intel(R) Wi-Fi 7 BE200', NdisPhysicalMedium: 9, Virtual: false },
+  ]));
+  const virtual = { 'vEthernet (External)': [v4('192.168.1.8')], 'vEthernet (Default Switch)': [v4('172.20.0.1')] };
+  const names = (interfaces) => pickLinks(interfaces, adapters).links.map((l) => l.name);
+  assert.deepEqual(names(virtual), ['vEthernet (External)']);
+  assert.deepEqual(names({ ...virtual, 'Wi-Fi': [v4('192.168.1.9')] }), ['Wi-Fi']);
+});
+
 test('Wi-Fi without a real address does not count', () => {
   assert.deepEqual(pickLinks({ 'Wi-Fi': [v4('169.254.8.8')] }, parseWindowsAdapters(WINDOWS)), { links: [], pending: false });
 });

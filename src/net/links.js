@@ -1,9 +1,9 @@
 'use strict';
-// Finds the network link that a directly plugged-in cable creates.
+// Finds the networks the two computers could share: a direct cable, Wi-Fi, or a router.
 //
 // A Thunderbolt/USB4 cable between two computers shows up as an ordinary network
 // adapter ("Thunderbolt Bridge" on macOS, a USB4/Thunderbolt P2P adapter on Windows).
-// Everything the app sends is tied to that adapter's address, so nothing goes over Wi-Fi.
+// Each link is marked route: 'cable' or 'network'; cables are preferred when both exist.
 
 const os = require('os');
 const path = require('path');
@@ -127,11 +127,19 @@ function onLink(link, ip) {
   return ((toInt(ip) & mask) >>> 0) === ((toInt(link.address) & mask) >>> 0);
 }
 
+const isPrivate = (ip) => /^(10|127)\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\.|^169\.254\.|^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip);
+
+/** May `remote` talk to us over `link`? Never lets in the wider internet. */
+function mayConnect(link, remote) {
+  return onLink(link, remote) || (link.route === 'network' && isPrivate(link.address) && isPrivate(remote));
+}
+
 /**
- * Picks the adapters that belong to a direct cable.
- *  - Thunderbolt/USB4 links always count.
- *  - Ethernet-like links count only with a self-assigned 169.254.x.x address, which means
- *    there is no router: just the two computers.
+ * Picks the adapters worth using, best first.
+ *  - Thunderbolt/USB4, or Ethernet with a self-assigned 169.254.x.x address (no router,
+ *    so just the two computers), is a direct cable.
+ *  - Wi-Fi or Ethernet with a normal address is a shared network.
+ *  - VPNs, virtual machines and the like are ignored.
  * `pending` is true while a USB4 link is up but has no IPv4 address yet.
  */
 function pickLinks(interfaces, adapters) {
@@ -142,31 +150,32 @@ function pickLinks(interfaces, adapters) {
     if (!external.length) continue;
     const adapter = adapters.find((a) => a.name === name) ||
       adapters.find((a) => a.mac && a.mac !== '00:00:00:00:00:00' && external.some((e) => e.mac === a.mac));
-    if (!adapter) continue;
+    if (!adapter || adapter.kind === 'other') continue;
     const ipv4 = external.filter((a) => a.family === 'IPv4' || a.family === 4);
     if (adapter.kind === 'usb4' && !ipv4.length) pending = true;
     for (const a of ipv4) {
-      if (adapter.kind === 'usb4' || (adapter.kind === 'wired' && isLinkLocal(a.address))) {
-        links.push({
-          name, label: adapter.label, kind: adapter.kind,
-          address: a.address, netmask: a.netmask, broadcast: broadcastOf(a.address, a.netmask),
-        });
-      }
+      const cable = adapter.kind === 'usb4' || (adapter.kind === 'wired' && isLinkLocal(a.address));
+      if (!cable && isLinkLocal(a.address)) continue; // Wi-Fi that hasn't really connected
+      links.push({
+        name, label: adapter.label, kind: adapter.kind, route: cable ? 'cable' : 'network',
+        address: a.address, netmask: a.netmask, broadcast: broadcastOf(a.address, a.netmask),
+      });
     }
   }
-  links.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'usb4' ? -1 : 1));
-  return { links, pending: pending && !links.length };
+  const order = (l) => (l.kind === 'usb4' ? 0 : l.route === 'cable' ? 1 : l.kind === 'wifi' ? 2 : 3);
+  links.sort((x, y) => order(x) - order(y));
+  return { links, pending };
 }
 
 /** Used only when the operating system refuses to describe its adapters. */
 function guessAdapters(platform, interfaces) {
   return Object.keys(interfaces).map((name) => {
-    if (platform === 'darwin') return { name, label: name, kind: name === 'bridge0' ? 'usb4' : 'other' };
+    if (platform === 'darwin') return { name, label: name, kind: name === 'bridge0' ? 'usb4' : name === 'en0' ? 'wifi' : 'other' };
     return { name, label: name, kind: windowsKind({ Name: name }) };
   });
 }
 
-/** Watches for cables being plugged in and removed. Emits 'change' with { links, pending }. */
+/** Watches for networks and cables coming and going. Emits 'change' with { links, pending }. */
 class LinkWatcher extends EventEmitter {
   constructor({ platform = process.platform, list = os.networkInterfaces, describe = describeAdapters } = {}) {
     super();
@@ -215,6 +224,6 @@ class LinkWatcher extends EventEmitter {
 }
 
 module.exports = {
-  LinkWatcher, pickLinks, onLink, broadcastOf, hasUsb4Hardware,
+  LinkWatcher, pickLinks, onLink, mayConnect, broadcastOf, hasUsb4Hardware,
   parseMacPorts, parseWindowsAdapters, guessAdapters, run,
 };

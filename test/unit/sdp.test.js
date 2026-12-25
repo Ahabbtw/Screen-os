@@ -17,12 +17,12 @@ const SDP = [
   'a=rtpmap:96 VP8/90000', 'a=rtpmap:97 H264/90000', 'a=fmtp:97 packetization-mode=1', '',
 ].join('\r\n');
 
-test('only the cable address survives in the video description', async () => {
-  const { cableOnly } = await load();
-  const out = cableOnly(SDP, '169.254.7.7');
+test('only the chosen address survives in the video description', async () => {
+  const { onlyFrom } = await load();
+  const out = onlyFrom(SDP, '169.254.7.7');
   assert.equal(out.match(/a=candidate/g).length, 1);
   assert.doesNotMatch(out, /192\.168/);
-  assert.throws(() => cableOnly(SDP, '169.254.1.1'), /No video route/);
+  assert.throws(() => onlyFrom(SDP, '169.254.1.1'), /No video route/);
 });
 
 test('format settings are added to the right codecs', async () => {

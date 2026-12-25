@@ -43,7 +43,7 @@ input[type=checkbox] { width: 17px; height: 17px; margin: 0; accent-color: var(-
 .switch button { border: 0; background: none; border-radius: 7px; padding: 6px 18px; color: var(--quiet); }
 .switch button[aria-pressed=true] { background: var(--ink); color: var(--ground); }
 
-/* The two computers and the cable between them: this is the app's status light. */
+/* The two computers and what joins them: this is the app's status light. */
 #diagram { margin: 0 0 24px; }
 #diagram svg { display: block; width: 100%; height: auto; overflow: visible; }
 .machine { fill: var(--panel); stroke: var(--quiet); stroke-width: 2; stroke-linejoin: round; transition: fill .4s, stroke .4s; }
@@ -56,6 +56,13 @@ input[type=checkbox] { width: 17px; height: 17px; margin: 0; accent-color: var(-
 #diagram[data-link=up] .plug.right, #diagram[data-link=live] .plug.right { transform: translateX(-8px); }
 #diagram[data-link=live] .machine rect { fill: var(--copper); stroke: var(--copper); }
 #diagram[data-link=live] .flow { stroke: var(--panel); animation: flow .9s linear infinite; }
+#diagram[data-route=network] .cable, #diagram[data-route=cable] .waves { display: none; }
+.waves path { fill: none; stroke: var(--edge); stroke-width: 4; stroke-linecap: round; transition: stroke .4s; }
+#diagram[data-link=up] .waves path, #diagram[data-link=live] .waves path { stroke: var(--copper); }
+#diagram[data-link=live] .waves path { animation: wave 1.2s ease-in-out infinite; }
+#diagram[data-link=live] .waves path:nth-child(3n+2) { animation-delay: .15s; }
+#diagram[data-link=live] .waves path:nth-child(3n) { animation-delay: .3s; }
+@keyframes wave { 50% { opacity: .3; } }
 @keyframes flow { to { stroke-dashoffset: -20; } }
 figcaption { display: flex; justify-content: space-between; margin-top: 8px; font-size: 13px; color: var(--quiet); }
 figcaption span { width: 34.6%; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -63,6 +70,10 @@ figcaption span { width: 34.6%; text-align: center; overflow: hidden; text-overf
 #status { text-align: center; min-height: 82px; }
 #actions { display: flex; justify-content: center; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
 #actions:empty { display: none; }
+#open-on-pc { display: flex; flex-direction: column; align-items: center; gap: 12px; margin-top: 6px; }
+#web-address { font-size: 27px; font-weight: 650; color: var(--copper); user-select: text; -webkit-user-select: text; overflow-wrap: anywhere; text-align: center; }
+#code { text-align: center; margin: 8px 0 4px; }
+#code b { display: block; font-size: 34px; line-height: 1.3; letter-spacing: .14em; margin-right: -.14em; color: var(--ink); font-variant-numeric: tabular-nums; }
 #notice { text-align: center; margin-top: 14px; font-size: 14px; }
 
 #screens { display: flex; gap: 12px; justify-content: center; margin-top: 18px; flex-wrap: wrap; }
@@ -93,7 +104,7 @@ dd { margin: 0; text-align: right; user-select: text; -webkit-user-select: text;
 
 #viewer { position: fixed; inset: 0; background: #000; }
 #viewer.idle { cursor: none; }
-#video { width: 100%; height: 100%; object-fit: contain; display: block; }
+#video, #pictures { width: 100%; height: 100%; object-fit: contain; display: block; }
 #controls {
   position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); max-width: calc(100% - 24px);
   display: flex; align-items: center; gap: 6px; padding: 8px 8px 8px 16px;

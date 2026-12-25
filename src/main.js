@@ -18,8 +18,8 @@ const role = app.commandLine.getSwitchValue('role') || (isMac ? 'send' : 'view')
 const ORIGIN = 'app://screen-os';
 const UI = path.join(__dirname, 'ui');
 
-// The video connection must be able to name the cable's real address. Without this,
-// Chromium hides local addresses and we could not keep the video off Wi-Fi.
+// The video connection must be able to name this computer's real address. Without this,
+// Chromium hides it, and the other computer couldn't always find its way back.
 app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 
@@ -48,8 +48,9 @@ const state = {
   pending: false,
   usb4: null,          // true / false / null (unknown)
   permission: 'granted',
-  phase: { phase: 'no-cable' },
+  phase: { phase: 'offline' },
   problem: null,       // why the last attempt failed, shown on the Mac
+  web: [],             // addresses a browser on the PC can open
   settings: {},
 };
 
@@ -135,18 +136,18 @@ async function listScreens() {
 
 function startHost() {
   host = new Host({ id: settings.id, name: friendlyName });
-  const idle = () => setPhase({ phase: state.links.length ? 'waiting' : 'no-cable' });
+  const idle = () => setPhase({ phase: state.links.length ? 'waiting' : 'offline' });
 
-  host.on('request', ({ name }) => {
+  host.on('request', ({ name, code, basic }) => {
     state.problem = null;
-    setPhase({ phase: 'request', name });
+    setPhase({ phase: 'request', name, code, basic });
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
     if (isMac) app.dock.bounce('critical');
   });
   host.on('ready', (info) => {
-    setPhase({ phase: 'sharing', name: info.name });
+    setPhase({ phase: 'sharing', name: info.name, basic: info.basic });
     // Chromium only lets a page capture the screen in response to a click.
     // The second argument counts this call as one, which reconnecting needs.
     win.webContents.executeJavaScript(`window.startSending(${JSON.stringify(info)})`, true)
@@ -159,6 +160,7 @@ function startHost() {
     idle();
   });
   host.on('problem', ({ message }) => note('problem', message));
+  host.on('web', (urls) => { state.web = urls; push(); });
 
   watcher.on('change', ({ links }) => {
     host.setLinks(links);
@@ -173,6 +175,7 @@ function startClient() {
   client = new Client({ id: settings.id, name: friendlyName });
   client.on('phase', setPhase);
   client.on('signal', (info) => win.webContents.send('signal', info));
+  client.on('basic', (info) => win.webContents.send('basic', info));
   watcher.on('change', ({ links }) => client.setLinks(links));
 }
 
@@ -203,6 +206,7 @@ function wireRequests() {
   handle('fullscreen', (on) => win.setFullScreen(typeof on === 'boolean' ? on : !win.isFullScreen()));
   handle('keep-awake', (on) => keepAwake('hdmi', !!on));
   handle('copy-report', () => clipboard.writeText(report()));
+  handle('copy-address', () => clipboard.writeText(state.web[0] || ''));
 
   if (role === 'send') {
     handle('list-screens', listScreens);
@@ -219,11 +223,13 @@ function wireRequests() {
       host.end('failed', state.problem);
     });
     handle('restart-video', () => host.restart());
+    handle('frame', ({ session: id, jpeg }) => host.frame(id, Buffer.from(jpeg)));
     handle('ask-permission', askForPermission);
     handle('relaunch', () => { app.relaunch(); app.quit(); });
   } else {
     handle('leave', () => client.leave());
     handle('retry', () => client.retry());
+    handle('retry-basic', () => client.retry(true));
     handle('pause', (on) => client.pause(!!on));
     handle('connect-to', (address) => client.connectTo(String(address).trim()));
   }
@@ -234,7 +240,8 @@ function report() {
     `Screen-os ${app.getVersion()} (${role}) on ${process.platform} ${os.release()} ${process.arch}`,
     `Thunderbolt/USB4 port: ${state.usb4 === null ? 'not seen' : state.usb4 ? 'yes' : 'no'}`,
     `Screen recording permission: ${state.permission}`,
-    `Cable links: ${JSON.stringify(state.links)} pending=${state.pending}`,
+    `Links: ${JSON.stringify(state.links)} pending=${state.pending}`,
+    role === 'send' ? `Browser addresses: ${state.web.join(' ')}` : '',
     `Adapters: ${JSON.stringify(watcher.adapters.map(({ name, label, kind }) => ({ name, label, kind })))}`,
     watcher.error ? `Adapter lookup error: ${watcher.error}` : '',
     '', ...log.slice(-120),
@@ -245,6 +252,7 @@ function report() {
 async function printReport() {
   state.usb4 = await hasUsb4Hardware();
   await watcher.tick(true);
+  await new Promise((resolve) => setTimeout(resolve, 500)); // let the ports open
   push();
   const title = await win.webContents.executeJavaScript("document.getElementById('title').textContent");
   console.log(`${report()}\nWindow says: ${title}`);

@@ -1,6 +1,6 @@
 'use strict';
-// End-to-end test (Linux, root): two real copies of the app in two separate networks,
-// joined by a pretend Thunderbolt cable, with a pretend Wi-Fi beside it that must stay silent.
+// End-to-end test (Linux, root): two real copies of the app, or the app and a browser, in two
+// separate networks joined by a pretend Wi-Fi, a pretend Thunderbolt cable, or both.
 const { execSync, spawn } = require('child_process');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -18,7 +18,7 @@ const children = [];
 const SIZE = process.env.SIZE || '1920x1200';
 
 // The checks are split into lanes that share nothing, so they can run side by side.
-const LANES = ['picture', 'cable', 'buttons', 'blocked', 'sound', 'screens'];
+const LANES = ['picture', 'cable', 'buttons', 'blocked', 'sound', 'screens', 'browser'];
 const lane = process.argv[2];
 if (!lane) {
   const runs = LANES.map((name) => new Promise((resolve) => {
@@ -35,6 +35,9 @@ if (!lane) {
   return;
 }
 const n = LANES.indexOf(lane);
+// 'cable' has no Wi-Fi at all, 'picture' has both, and the rest have only Wi-Fi.
+const [START, USED] = { cable: ['cable', 'cable'], picture: ['both', 'cable'] }[lane] || ['wifi', 'wifi'];
+const [MAC_IP, REAL] = USED === 'cable' ? ['169.254.10.1', 'thunderbolt0'] : ['192.168.50.1', 'wlan0'];
 const [MAC, PC] = [`mac${n}`, `pc${n}`];
 const [MAC_SCREEN, PC_SCREEN] = [`:${91 + n * 2}`, `:${92 + n * 2}`];
 
@@ -59,7 +62,11 @@ function network() {
 }
 const wifiBytes = () => Number(sh(`ip netns exec ${MAC} cat /sys/class/net/wlan0/statistics/tx_bytes`)) + Number(sh(`ip netns exec ${PC} cat /sys/class/net/wlan0/statistics/tx_bytes`));
 const cableBytes = () => Number(sh(`ip netns exec ${MAC} cat /sys/class/net/thunderbolt0/statistics/tx_bytes`));
-const cable = (up) => { for (const ns of [MAC, PC]) sh(`ip netns exec ${ns} ip link set thunderbolt0 ${up ? 'up' : 'down'}`); };
+const plug = (name, up) => { for (const ns of [MAC, PC]) sh(`ip netns exec ${ns} ip link set ${name} ${up ? 'up' : 'down'}`); };
+const connect = (up) => {
+  if (START !== 'wifi') plug('thunderbolt0', up);
+  if (START !== 'cable') plug('wlan0', up);
+};
 
 function start(cmd, args, env) {
   const child = spawn(cmd, args, { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', cmd === 'Xvfb' ? 'ignore' : 'inherit'] });
@@ -86,8 +93,8 @@ async function soundServer() {
   throw new Error('no sound server');
 }
 
-async function open(ns, role, display, env = {}) {
-  const child = start('ip', ['netns', 'exec', ns, process.execPath, path.join(__dirname, 'agent.js'), role, path.join(work, ns)], { DISPLAY: display, ...env });
+async function open(ns, role, display, env = {}, address = '') {
+  const child = start('ip', ['netns', 'exec', ns, process.execPath, path.join(__dirname, 'agent.js'), role, path.join(work, ns + role), address], { DISPLAY: display, ...env });
   const lines = readline.createInterface({ input: child.stdout });
   const waiting = new Map();
   let id = 0;
@@ -108,10 +115,10 @@ async function open(ns, role, display, env = {}) {
   const self = {
     eval: (js) => call('eval', js), click: async (sel) => {
       // Move the mouse first, as a person would: the viewer hides its buttons when idle.
-      if (/^#(stats-toggle|full|mute|disconnect)$/.test(sel)) await call('move');
+      if (/^#(stats-toggle|full|mute|disconnect|leave)$/.test(sel)) await call('move');
       return call('click', sel);
     },
-    fill: (sel, text) => call('fill', [sel, text]), quit: () => call('quit'),
+    pixel: () => call('pixel'), fill: (sel, text) => call('fill', [sel, text]), quit: () => call('quit'), reload: () => call('reload'),
     shot: async (name) => { if (shots) await call('shot', path.join(shots, `${lane}-${name}.png`)); },
     title: () => call('eval', "document.getElementById('title').textContent"),
     until: async (js, what, ms = 20000) => {
@@ -142,6 +149,82 @@ async function seesColour(pc, rgb, ms = 5000) {
 }
 const PICTURE = "!document.getElementById('viewer').hidden && document.getElementById('video').videoWidth > 0";
 
+const PICTURES = "!document.getElementById('viewer').hidden && document.getElementById('pictures').naturalWidth > 0";
+async function seesBasic(pc, hex, rgb) {
+  // The pictures come from another address, which a page may show but not read, so look at the display itself.
+  paint(hex);
+  const end = Date.now() + 6000;
+  let got;
+  while (Date.now() < end) {
+    await sleep(150);
+    got = await pc.pixel();
+    if (near(got, rgb)) return;
+  }
+  throw new Error(`basic mode never showed ${rgb}; got ${got}`);
+}
+
+/** The PC uses nothing but a browser. */
+async function browserLane(step, mac, apps) {
+  const url = `http://${MAC_IP}:8090`;
+  let pc;
+  await step('the Mac shows the address to type', async () => {
+    await mac.untilTitle('Ready to share');
+    assert.equal(await mac.until("document.getElementById('web-address').textContent", 'an address'), `${MAC_IP}:8090`);
+    await mac.shot('mac-1-address');
+  });
+  await step('the page opens in a plain browser', async () => {
+    pc = apps.pc = await open(PC, 'browser', PC_SCREEN, {}, url);
+    await pc.untilTitle('View the MacBook');
+    await pc.shot('pc-1-page');
+  });
+  const ask = async (button = '#go') => { await pc.click(button); await mac.untilTitle('Share your screen with'); };
+  await step('asking shows the same code on both', async () => {
+    await ask();
+    await pc.untilTitle('Waiting for');
+    const code = await mac.eval("document.querySelector('#code b').textContent");
+    assert.match(code, /^\d{4}$/);
+    assert.equal(await pc.eval("document.querySelector('#code b').textContent"), code);
+    await mac.shot('mac-2-code'); await pc.shot('pc-2-code');
+    return mac.title();
+  });
+  await step('the picture appears and follows the Mac', async () => {
+    await mac.click('[data-call=accept]');
+    await pc.until(PICTURE, 'a picture');
+    await seesColour(pc, [42, 157, 143]);
+    paint('#e63946');
+    const ms = await seesColour(pc, [230, 57, 70]);
+    await pc.shot('pc-3-viewing');
+    return `${ms} ms incl. test overhead`;
+  });
+  await step('reloading the page carries on without asking the Mac again', async () => {
+    await pc.reload(); await pc.untilTitle('View the MacBook'); await pc.click('#go');
+    await pc.until(PICTURE, 'a picture');
+  });
+  await step('a Wi-Fi dropout recovers by itself', async () => {
+    connect(false);
+    await pc.untilTitle('Lost the Mac', 25000);
+    connect(true); paint('#264653');
+    await pc.until(PICTURE, 'a picture', 25000); await seesColour(pc, [38, 70, 83]);
+  });
+  await step('Stop on the Mac, Don’t share, and Disconnect all work', async () => {
+    await mac.click('[data-call=stop]'); await pc.untilTitle('Sharing has stopped');
+    await ask(); await mac.click('[data-call=decline]'); await pc.untilTitle('didn’t share');
+    await ask(); await mac.click('[data-call=accept]'); await pc.until(PICTURE, 'a picture');
+    await pc.click('#leave'); await pc.untilTitle('Disconnected'); await mac.untilTitle('Ready to share');
+  });
+  await step('when video is blocked, basic mode still works', async () => {
+    sh(`ip netns exec ${MAC} iptables -A OUTPUT -p udp -j DROP`);
+    await ask(); await mac.click('[data-call=accept]');
+    await pc.untilTitle('couldn’t start', 40000);
+    await ask('#basic'); await mac.click('[data-call=accept]');
+    await pc.until(PICTURES, 'pictures');
+    await seesBasic(pc, '#e63946', [230, 57, 70]);
+    await seesBasic(pc, '#2a9d8f', [42, 157, 143]);
+    await pc.shot('pc-4-basic');
+  });
+  await pc.quit();
+}
+
 (async () => {
   let failed = 0;
   let apps = {};
@@ -157,7 +240,7 @@ const PICTURE = "!document.getElementById('viewer').hidden && document.getElemen
   };
   try {
     network();
-    cable(false);
+    plug('thunderbolt0', false); plug('wlan0', false);
     await screen(MAC_SCREEN, SIZE);
     await screen(PC_SCREEN, '1600x1000');
     if (lane === 'screens') { // one wide and one narrow display side by side
@@ -166,16 +249,27 @@ const PICTURE = "!document.getElementById('viewer').hidden && document.getElemen
     }
     paint('#2a9d8f');
     const sound = lane === 'sound' ? await soundServer() : {};
+    if (lane === 'browser') {
+      connect(true);
+      const mac = await open(MAC, 'send', MAC_SCREEN);
+      apps = { mac };
+      await browserLane(step, mac, apps);
+      await mac.quit();
+      return;
+    }
     const [mac, pc] = await Promise.all([open(MAC, 'send', MAC_SCREEN, sound), open(PC, 'view', PC_SCREEN)]);
     apps = { mac, pc };
 
-    await step('without a cable both ask for one', async () => {
-      await mac.untilTitle('Plug in'); await pc.untilTitle('Plug in');
-      await mac.shot('mac-1-no-cable'); await pc.shot('pc-1-no-cable');
+    await step('with no connection both say so', async () => {
+      await mac.untilTitle('Connect to Wi-Fi'); await pc.untilTitle('Connect to Wi-Fi');
+      await mac.shot('mac-1-offline'); await pc.shot('pc-1-offline');
     });
-    await step('plugging in finds the Mac and asks for permission there', async () => {
-      cable(true);
+    await step('once connected it finds the Mac, asks there, and both show one code', async () => {
+      connect(true);
       await mac.untilTitle('Share your screen with'); await pc.untilTitle('Waiting for');
+      const code = await mac.eval("document.querySelector('#code b').textContent");
+      assert.match(code, /^\d{4}$/);
+      assert.equal(await pc.eval("document.querySelector('#code b').textContent"), code);
       await mac.shot('mac-2-request'); await pc.shot('pc-2-waiting');
     });
     await step('nothing is captured before the Mac agrees', async () => {
@@ -194,7 +288,7 @@ const PICTURE = "!document.getElementById('viewer').hidden && document.getElemen
         }
         return `delays incl. test overhead: ${times.join(', ')} ms`;
       });
-      await step('all video goes through the cable, none over Wi-Fi', async () => {
+      await step('with both available, all video uses the cable', async () => {
         const [w, c] = [wifiBytes(), cableBytes()];
         for (let i = 0; i < 12; i++) { paint(i % 2 ? '#2a9d8f' : '#e76f51'); await sleep(250); }
         const [dw, dc] = [wifiBytes() - w, cableBytes() - c];
@@ -208,6 +302,14 @@ const PICTURE = "!document.getElementById('viewer').hidden && document.getElemen
         await pc.shot('pc-3-viewing'); await mac.shot('mac-3-sharing');
         await pc.click('#stats-toggle');
         return text.replace(/\n/g, '; ');
+      });
+      await step('pulling the cable carries on over Wi-Fi without asking', async () => {
+        plug('thunderbolt0', false);
+        await pc.until("document.getElementById('viewer').hidden", 'the drop', 8000);
+        paint('#264653');
+        await pc.until(PICTURE, 'a picture'); await seesColour(pc, [38, 70, 83]);
+        paint('#2a9d8f'); await seesColour(pc, [42, 157, 143]);
+        assert.match(await mac.title(), /can see your screen/);
       });
       await step('full screen turns on and off', async () => {
         await pc.click('#full'); await pc.until("document.getElementById('full').textContent === 'Exit full screen'", 'full screen');
@@ -225,23 +327,23 @@ const PICTURE = "!document.getElementById('viewer').hidden && document.getElemen
       });
       await step('closing the PC app is noticed on the Mac', async () => {
         await mac.click('[data-call=accept]'); await pc.until(PICTURE, 'a picture');
-        await pc.quit(); await mac.untilTitle('Cable connected', 8000);
+        await pc.quit(); await mac.untilTitle('Ready to share', 8000);
       });
     }
     if (lane === 'cable') {
       await step('unplugging is noticed on both sides', async () => {
-        cable(false);
-        await pc.untilTitle('Plug in', 8000); await mac.untilTitle('Plug in', 8000);
+        connect(false);
+        await pc.untilTitle('Connect to Wi-Fi', 8000); await mac.untilTitle('Connect to Wi-Fi', 8000);
         assert.equal(await pc.eval("document.getElementById('viewer').hidden"), true);
       });
       await step('plugging back in resumes by itself', async () => {
-        paint('#264653'); cable(true);
+        paint('#264653'); connect(true);
         await pc.until(PICTURE, 'a picture'); await seesColour(pc, [38, 70, 83]);
       });
       await step('a cable that goes dead silently is noticed, then recovers', async () => {
-        sh(`ip netns exec ${PC} iptables -I INPUT -i thunderbolt0 -j DROP`);
-        await pc.untilTitle('Cable connected', 15000);
-        sh(`ip netns exec ${PC} iptables -D INPUT -i thunderbolt0 -j DROP`);
+        sh(`ip netns exec ${PC} iptables -I INPUT -i ${REAL} -j DROP`);
+        await pc.untilTitle('Looking for your Mac', 15000);
+        sh(`ip netns exec ${PC} iptables -D INPUT -i ${REAL} -j DROP`);
         paint('#e9c46a'); await pc.until(PICTURE, 'a picture'); await seesColour(pc, [233, 196, 106]);
       });
       await pc.quit();
@@ -251,9 +353,9 @@ const PICTURE = "!document.getElementById('viewer').hidden && document.getElemen
       await step('a typed address is checked and works', async () => {
         await pc.click('#disconnect'); await pc.untilTitle('Disconnected');
         await pc.eval("document.getElementById('check').open = true");
-        await pc.fill('#address', '10.0.0.1'); await pc.click('#manual button');
+        await pc.fill('#address', '8.8.8.8'); await pc.click('#manual button');
         await pc.until("document.getElementById('manual-error').textContent.length > 0", 'an error');
-        await pc.fill('#address', '169.254.10.1'); await pc.click('#manual button');
+        await pc.fill('#address', `http://${MAC_IP}:8090/`); await pc.click('#manual button');
         await mac.untilTitle('Share your screen with');
       });
       await step('blocked video gives up with an explanation on both sides', async () => {
@@ -262,6 +364,15 @@ const PICTURE = "!document.getElementById('viewer').hidden && document.getElemen
         await pc.untilTitle('couldn’t start', 40000);
         await mac.until("document.getElementById('notice').textContent.includes('Local Network')", 'an explanation');
         await pc.shot('pc-6-failed'); await mac.shot('mac-6-failed');
+      });
+      await step('basic mode gets through anyway, and says what it gives up', async () => {
+        await pc.click('[data-call=retry-basic]'); await mac.untilTitle('Share your screen with');
+        assert.match(await mac.eval("document.getElementById('detail').textContent"), /no sound.*not encrypted/);
+        await mac.click('[data-call=accept]');
+        await pc.until(PICTURES, 'pictures');
+        await seesBasic(pc, '#e63946', [230, 57, 70]);
+        await seesBasic(pc, '#2a9d8f', [42, 157, 143]);
+        await pc.click('#disconnect'); await pc.untilTitle('Disconnected');
       });
       await step('and works again once unblocked', async () => {
         sh(`ip netns exec ${MAC} iptables -F OUTPUT`);
@@ -303,7 +414,7 @@ const PICTURE = "!document.getElementById('viewer').hidden && document.getElemen
     if (lane === 'buttons') {
       await step('Stop on the Mac ends it, and the PC must ask again', async () => {
         await mac.click('[data-call=stop]');
-        await pc.untilTitle('Sharing has stopped'); await mac.untilTitle('Cable connected');
+        await pc.untilTitle('Sharing has stopped'); await mac.untilTitle('Ready to share');
         await sleep(2500);
         assert.match(await pc.title(), /Sharing has stopped/);
         await pc.shot('pc-4-stopped');
@@ -315,7 +426,7 @@ const PICTURE = "!document.getElementById('viewer').hidden && document.getElemen
       await step('Disconnect on the PC ends it on the Mac', async () => {
         await pc.click('[data-call=retry]'); await mac.untilTitle('Share your screen with');
         await mac.click('[data-call=accept]'); await pc.until(PICTURE, 'a picture');
-        await pc.click('#disconnect'); await pc.untilTitle('Disconnected'); await mac.untilTitle('Cable connected');
+        await pc.click('#disconnect'); await pc.untilTitle('Disconnected'); await mac.untilTitle('Ready to share');
       });
       for (const quality of ['fast', 'sharp']) {
         await step(`quality "${quality}" works`, async () => {

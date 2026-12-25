@@ -14,8 +14,6 @@ let searchingSince = 0;
 
 // ---------- words ----------
 
-const HDMI_HINT = 'You can still use the HDMI adapter route.';
-
 /** What the window says in each situation: [title, detail, buttons]. */
 function wording() {
   const { phase, name, detail } = state.phase;
@@ -24,18 +22,17 @@ function wording() {
       'In System Settings, turn on Screen-os under Screen & System Audio Recording. Then reopen the app here.',
       [['Open System Settings', 'ask-permission', true], ['Reopen Screen-os', 'relaunch']]];
   }
-  if (phase === 'no-cable') {
+  if (phase === 'offline') {
     if (state.pending) return ['Cable found', 'Getting the connection ready. This can take up to a minute the first time.', []];
-    if (sending && state.usb4 === false) {
-      return ['This MacBook has no Thunderbolt port', `A USB-C cable can’t carry the screen from this model to a PC. ${HDMI_HINT}`, []];
-    }
-    return ['Plug in the USB-C cable',
-      `Connect the MacBook straight to the ${sending ? 'PC' : 'PC’s Thunderbolt or USB4 port'}. Use a Thunderbolt or USB4 cable; most charging cables won’t work.`, []];
+    return ['Connect to Wi-Fi', `Join the same Wi-Fi as the ${sending ? 'PC' : 'MacBook'}. No Wi-Fi? Turn on Mobile hotspot in the PC’s settings and join it from the Mac.`, []];
   }
   if (sending) {
     switch (phase) {
-      case 'waiting': return ['Cable connected', 'Now open Screen-os on the PC.', []];
-      case 'request': return [`Share your screen with ${name}?`, 'Everything on the screen will be visible on that PC until you stop.',
+      case 'waiting': return state.web.length
+        ? ['Ready to share', 'On the PC, open Edge or Chrome and type this address. Both computers need to be on the same Wi-Fi.', []]
+        : ['Ready to share', 'Now open Screen-os on the PC.', []];
+      case 'request': return [`Share your screen with ${name}?`,
+        `Everything on the screen will be visible there until you stop.${state.phase.basic ? ' Basic mode has no sound, and the picture is not encrypted, so only use it on a network you trust.' : ''}`,
         [['Share screen', 'accept', true], ['Don’t share', 'decline']]];
       case 'sharing': return [`${name} can see your screen`, sendStats || 'Starting the video…', [['Stop sharing', 'stop', true]]];
     }
@@ -43,14 +40,14 @@ function wording() {
   const mac = name || 'the Mac';
   const Mac = name || 'The Mac';
   switch (phase) {
-    case 'searching': return ['Cable connected', 'Now open Screen-os on the MacBook.', []];
+    case 'searching': return ['Looking for your Mac', 'Open Screen-os on the MacBook. Both computers need to be on the same Wi-Fi, or joined by a Thunderbolt or USB4 cable.', []];
     case 'connecting': return [`Connecting to ${mac}`, 'This takes a second or two.', []];
     case 'pending': return [`Waiting for ${mac}`, 'On the MacBook, choose Share screen.', [['Cancel', 'leave']]];
     case 'live': return ['Starting the video', `${Mac} is sharing its screen.`, [['Cancel', 'leave']]];
     case 'denied': return [`${Mac} didn’t share its screen`, 'Ask again, then choose Share screen on the MacBook.', [['Ask again', 'retry', true]]];
     case 'stopped': return ['Sharing has stopped', `It was stopped on ${mac}.`, [['Ask again', 'retry', true]]];
     case 'busy': return [`${Mac} is sharing with another computer`, 'Stop sharing there first, then try again.', [['Try again', 'retry', true]]];
-    case 'failed': return ['The video couldn’t start', detail || 'Something went wrong on the Mac.', [['Try again', 'retry', true]]];
+    case 'failed': return ['The video couldn’t start', detail || 'Something went wrong on the Mac.', [['Try again', 'retry', true], ['Use basic mode', 'retry-basic']]];
     case 'version': return ['The two apps don’t match', 'Install the same version of Screen-os on both computers.', [['Try again', 'retry', true]]];
     case 'left': return ['Disconnected', `You’re no longer viewing ${mac}.`, [['Connect', 'retry', true]]];
   }
@@ -81,7 +78,13 @@ function draw() {
     }));
   }
 
+  const waiting = sending && phase === 'waiting' && state.permission === 'granted' && state.web.length > 0;
+  show('open-on-pc', waiting);
+  $('web-address').textContent = waiting ? state.web[0].replace('http://', '') : '';
+  drawCode();
+
   const live = phase === 'sharing' || phase === 'live';
+  $('diagram').dataset.route = state.links[0]?.route || (state.pending ? 'cable' : 'network');
   $('diagram').dataset.link = live ? 'live' : state.links.length ? 'up' : 'none';
   $('mac-name').textContent = sending ? state.name : name || 'MacBook';
   $('pc-name').textContent = sending ? name || 'Windows PC' : state.name;
@@ -104,13 +107,21 @@ function draw() {
   else if (!searchingSince) searchingSince = Date.now();
 }
 
+function drawCode() {
+  const { phase, code } = state.phase;
+  const on = !!code && ((sending && phase === 'request' && state.permission === 'granted') || (!sending && phase === 'pending'));
+  show('code', on);
+  if (!on) return;
+  const digits = document.createElement('b');
+  digits.textContent = code;
+  $('code').replaceChildren(sending ? 'The PC should show this code:' : 'The Mac should show this code:', digits);
+}
+
 function drawFacts() {
-  const link = state.links[0];
-  const facts = [
-    ['Thunderbolt or USB4 port', state.usb4 === true ? 'Yes' : state.usb4 === false ? 'No' : 'Not seen yet'],
-    ['Cable link', link ? `Connected (${link.label})` : state.pending ? 'Connected, no address yet' : 'Not connected'],
-  ];
-  if (link) facts.push([sending ? 'This Mac’s cable address' : 'This PC’s cable address', link.address]);
+  const facts = state.links.map((l) => [l.route === 'cable' ? 'Cable' : l.kind === 'wifi' ? 'Wi-Fi' : 'Network', `${l.address} (${l.label})`]);
+  if (!state.links.length) facts.push(['Network', state.pending ? 'Cable connected, no address yet' : 'Not connected']);
+  for (const url of state.web) facts.push(['Address for the PC’s browser', url]);
+  facts.push(['Thunderbolt or USB4 port', state.usb4 === true ? 'Yes' : state.usb4 === false ? 'No' : 'Not seen']);
   $('facts').replaceChildren(...facts.flatMap(([term, value]) => {
     const dt = document.createElement('dt');
     const dd = document.createElement('dd');
@@ -118,7 +129,7 @@ function drawFacts() {
     dd.textContent = value;
     return [dt, dd];
   }));
-  show('manual', !sending && !!link);
+  show('manual', !sending && state.links.length > 0);
 }
 
 let screensFor = null;
@@ -166,6 +177,11 @@ $('copy').onclick = async () => {
   $('copy').textContent = 'Copied';
   setTimeout(() => { $('copy').textContent = 'Copy details for help'; }, 1500);
 };
+$('copy-address').onclick = async () => {
+  await api.call('copy-address');
+  $('copy-address').textContent = 'Copied';
+  setTimeout(() => { $('copy-address').textContent = 'Copy address'; }, 1500);
+};
 api.on('state', (next) => { state = next; draw(); if (!sending) onViewState(); });
 
 // ---------- the Mac ----------
@@ -177,7 +193,7 @@ if (sending) {
     onSound: (value) => { soundState = value; draw(); },
   });
   window.startSending = (info) => { sendStats = ''; sender.start(info, { ...state.settings }); };
-  api.on('signal', (info) => { if (info.message.type === 'answer') sender.answer(info, state.settings); });
+  api.on('signal', (info) => { if (info.message.type === 'answer') sender.answer(info); });
   api.on('stop-sending', () => { sender.reset(); sendStats = ''; });
   $('quality').onchange = () => api.call('set-settings', { quality: $('quality').value });
   $('sound').onchange = () => api.call('set-settings', { sound: $('sound').checked });
@@ -187,7 +203,7 @@ if (sending) {
 
 const video = $('video');
 let mode = 'usb';       // which tab is open
-let watching = null;    // 'cable' | 'hdmi' | null
+let watching = null;    // 'mac' | 'hdmi' | null
 let viewer;
 let adapter;
 let statsTimer;
@@ -211,8 +227,16 @@ function closeViewer() {
 function onViewState() {
   if (state.phase.phase !== 'live' && viewer) {
     viewer.stop();
-    if (watching === 'cable') closeViewer();
+    stopPictures();
+    if (watching === 'mac') closeViewer();
   }
+}
+
+function stopPictures() {
+  $('pictures').onload = null;
+  $('pictures').removeAttribute('src');
+  show('pictures', false);
+  show('video', true);
 }
 
 let idleTimer;
@@ -226,7 +250,8 @@ if (!sending) {
   show('sources', true);
   viewer = new Viewer({
     video,
-    onPicture: () => { if (mode === 'usb') openViewer('cable', state.phase.name || 'MacBook'); },
+    onPicture: () => { if (mode === 'usb') openViewer('mac', state.phase.name || 'MacBook'); },
+    send: (session, message) => api.call('signal', { session, message }),
   });
   adapter = new Adapter({
     video,
@@ -234,6 +259,13 @@ if (!sending) {
   });
 
   api.on('signal', (info) => { if (info.message.type === 'offer' && mode === 'usb') viewer.offer(info); });
+  api.on('basic', ({ url }) => {
+    if (mode !== 'usb') return;
+    $('pictures').onload = () => { if (!watching) openViewer('mac', state.phase.name || 'MacBook'); };
+    $('pictures').src = url;
+    show('pictures', true);
+    show('video', false);
+  });
 
   // tabs
   for (const tab of $('sources').children) {
@@ -265,7 +297,7 @@ if (!sending) {
     $('mute').textContent = video.muted ? 'Unmute' : 'Mute';
   };
   $('disconnect').onclick = () => {
-    if (watching === 'cable') return api.call('leave');
+    if (watching === 'mac') return api.call('leave');
     adapter.stop();
     api.call('keep-awake', false);
     closeViewer();
@@ -281,11 +313,11 @@ if (!sending) {
   // manual address
   $('manual').onsubmit = async (event) => {
     event.preventDefault();
-    const ok = await api.call('connect-to', $('address').value);
-    $('manual-error').textContent = ok ? '' : 'That address isn’t on this cable. Copy it from Cable check on the Mac.';
+    const ok = await api.call('connect-to', $('address').value.trim().replace(/^https?:\/\//, '').replace(/[:/].*$/, ''));
+    $('manual-error').textContent = ok ? '' : 'That isn’t an address on this network. Copy it from Connection check on the Mac.';
   };
   setInterval(() => { // offer help if the Mac isn't found on its own
-    if (searchingSince && Date.now() - searchingSince > 15000 && !$('check').open) { $('check').open = true; searchingSince = Infinity; }
+    if (searchingSince && Date.now() - searchingSince > 10000 && !$('check').open) { $('check').open = true; searchingSince = Infinity; }
   }, 1000);
 
   // HDMI adapter
@@ -327,6 +359,7 @@ async function listAdapters() {
 
 async function drawStats() {
   if (watching === 'hdmi') { $('stats').textContent = describe(adapter.stats()); return; }
+  if (!$('pictures').hidden) { $('stats').textContent = `Basic mode, ${$('pictures').naturalWidth} × ${$('pictures').naturalHeight}`; return; }
   const s = viewer.read && await viewer.read().catch(() => null);
   if (!s) return;
   const link = state.links.find((l) => l.address === s.route);
@@ -334,7 +367,7 @@ async function drawStats() {
     describe(s),
     [s.codec, s.engine].filter(Boolean).join(', '),
     s.buffer !== undefined && `Buffer ${s.buffer.toFixed(0)} ms`,
-    s.trip !== undefined && `Cable round trip ${s.trip.toFixed(1)} ms`,
+    s.trip !== undefined && `Round trip ${s.trip.toFixed(1)} ms`,
     link ? `Over ${link.label}` : s.route && `Over ${s.route}`,
   ].filter(Boolean).join('\n');
 }

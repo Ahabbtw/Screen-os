@@ -1,11 +1,12 @@
 'use strict';
-// The PC side: finds the Mac on the cable and connects to it.
+// The PC app: finds the Mac on the shared networks and connects to it.
 
 const net = require('net');
 const dgram = require('dgram');
 const fs = require('fs');
+const { randomInt } = require('crypto');
 const { EventEmitter } = require('events');
-const { onLink, run } = require('./links');
+const { onLink, mayConnect, run } = require('./links');
 const { APP, VERSION, DISCOVERY_PORT, SIGNAL_PORT, Channel, cleanName } = require('./protocol');
 
 /** Addresses the operating system has recently seen on its networks. */
@@ -25,9 +26,10 @@ const parseNeighbours = (text) => [...new Set(text.match(/\b\d{1,3}(?:\.\d{1,3})
 /**
  * Events:
  *  'phase'  { phase, name, detail }   see PHASES
- *  'signal' { session, message, address }
+ *  'signal' { session, message, address, route }
+ *  'basic'  { url }                   pictures to show in basic mode
  *
- * PHASES: 'no-cable' 'searching' 'connecting' 'pending' 'live'
+ * PHASES: 'offline' 'searching' 'connecting' 'pending' 'live'
  *         'denied' 'stopped' 'busy' 'failed' 'version' 'left' (these wait for the user)
  */
 class Client extends EventEmitter {
@@ -37,10 +39,11 @@ class Client extends EventEmitter {
     this.name = name;
     this.links = [];
     this.probes = new Map(); // address -> udp socket
-    this.phase = { phase: 'no-cable' };
+    this.phase = { phase: 'offline' };
     this.channel = null;
     this.dialing = null;
     this.manual = null;
+    this.basic = false;
     this.searchTicks = 0;
     this.paused = false; // true while the HDMI tab is open
   }
@@ -52,19 +55,23 @@ class Client extends EventEmitter {
 
   setLinks(links) {
     this.links = links;
-    // A manually typed address belongs to the old cable connection.
-    if (this.manual && !links.some((l) => onLink(l, this.manual))) this.manual = null;
+    if (this.manual && !this.linkTo(this.manual)) this.manual = null; // typed for a network we have left
     for (const [address, socket] of this.probes) {
       if (!links.some((l) => l.address === address)) { this.probes.delete(address); socket.close(); }
     }
     for (const link of links) if (!this.probes.has(link.address)) this.openProbe(link);
     if (this.localLink && !links.some((l) => l.address === this.localLink.address)) {
       this.dropConnection();
-      if (!links.length) return this.setPhase('no-cable');
+      if (!links.length) return this.setPhase('offline');
       return this.search();
     }
-    if (!links.length) return this.setPhase('no-cable');
-    if (this.phase.phase === 'no-cable') this.search();
+    if (!links.length) return this.setPhase('offline');
+    if (this.phase.phase === 'offline') this.search();
+  }
+
+  /** The link to use for an address: the one it sits on, or one whose router may reach it. */
+  linkTo(address) {
+    return this.links.find((l) => onLink(l, address)) || this.links.find((l) => mayConnect(l, address));
   }
 
   openProbe(link) {
@@ -75,6 +82,8 @@ class Client extends EventEmitter {
       let reply;
       try { reply = JSON.parse(data.toString()); } catch { return; }
       if (!reply || reply.app !== APP || reply.t !== 'here' || !onLink(link, from.address)) return;
+      // Give a cable a few seconds' head start over Wi-Fi.
+      if (link.route !== 'cable' && this.searchTicks < 3 && this.links.some((l) => l.route === 'cable')) return;
       if (this.phase.phase === 'searching') this.dial(from.address, link, cleanName(reply.name));
     });
     socket.bind(0, link.address, () => {
@@ -120,8 +129,7 @@ class Client extends EventEmitter {
   }
 
   connectTo(address) {
-    const link = this.links.find((l) => onLink(l, address));
-    if (!link) return false;
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(address) || !this.linkTo(address)) return false;
     this.manual = address;
     this.dropConnection();
     this.search();
@@ -129,7 +137,7 @@ class Client extends EventEmitter {
   }
 
   dialManual() {
-    const link = this.links.find((l) => onLink(l, this.manual));
+    const link = this.linkTo(this.manual);
     if (link) this.dial(this.manual, link, null);
   }
 
@@ -163,6 +171,7 @@ class Client extends EventEmitter {
     clearInterval(this.timer);
     this.localLink = link;
     this.peerName = name;
+    const code = String(randomInt(1000, 10000));
     let ended = false;
     const channel = new Channel(socket, {
       onMessage: (message) => {
@@ -170,11 +179,15 @@ class Client extends EventEmitter {
         switch (message.type) {
           case 'pending':
             this.peerName = cleanName(message.name);
-            this.setPhase('pending', { name: this.peerName });
+            this.setPhase('pending', { name: this.peerName, code });
             break;
           case 'offer':
             this.setPhase('live', { name: this.peerName });
-            this.emit('signal', { session: message.session, message, address: link.address });
+            this.emit('signal', { session: message.session, message, address: link.address, route: link.route });
+            break;
+          case 'basic':
+            this.setPhase('live', { name: this.peerName, basic: true });
+            this.emit('basic', { url: String(message.url) });
             break;
           case 'denied': case 'stopped': case 'busy': case 'failed': case 'version':
             ended = true;
@@ -189,13 +202,13 @@ class Client extends EventEmitter {
         this.localLink = null;
         if (!ended) {
           if (this.links.length) this.search();
-          else this.setPhase('no-cable');
+          else this.setPhase('offline');
         }
       },
     });
     this.channel = channel;
     if (!name) this.setPhase('connecting', { name: null });
-    channel.send({ type: 'hello', v: VERSION, id: this.id, name: this.name });
+    channel.send({ type: 'hello', v: VERSION, id: this.id, name: this.name, code, basic: this.basic });
   }
 
   dropConnection() {
@@ -218,11 +231,12 @@ class Client extends EventEmitter {
     this.setPhase('left', { name });
   }
 
-  /** The user pressed Connect / Try again. */
-  retry() {
+  /** The user pressed Connect / Try again, or chose basic mode. */
+  retry(basic = false) {
+    this.basic = basic;
     this.dropConnection();
     if (this.links.length) this.search();
-    else this.setPhase('no-cable');
+    else this.setPhase('offline');
   }
 
   close() {

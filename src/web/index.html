@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Screen-os</title>
+<link rel="stylesheet" href="view.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<main id="home">
+  <h1 id="title">View the MacBook’s screen</h1>
+  <p id="detail">Choose the button, then approve it on the Mac.</p>
+  <p id="code" hidden>The Mac should show this code:<b></b></p>
+  <div class="row">
+    <button type="button" id="go" class="primary">View screen</button>
+    <button type="button" id="basic" hidden>Use basic mode</button>
+  </div>
+</main>
+<section id="viewer" hidden>
+  <video id="video" playsinline></video>
+  <img id="pictures" alt="The MacBook’s screen" hidden>
+  <div id="controls">
+    <button type="button" id="mute">Mute</button>
+    <button type="button" id="full">Full screen</button>
+    <button type="button" id="leave">Disconnect</button>
+  </div>
+</section>
+<script type="module" src="view.js"></script>
+</body>
+</html>

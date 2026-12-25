@@ -1,17 +1,20 @@
-// Screen capture and the video connection.
+// Screen capture and the video connection. Also used by the browser page, which only views.
 
 const api = window.api;
+const inApp = !!api;
 
 export const PRESETS = {
   fast: { width: 1920, height: 1200, bitrate: 20_000_000 },
   balanced: { width: 2560, height: 1600, bitrate: 40_000_000 },
   sharp: { width: 3840, height: 2400, bitrate: 80_000_000 },
 };
+// Wi-Fi shares its air with everything else nearby, so ask less of it than of a cable.
+const NETWORK_SHARE = 0.5;
 const CONNECT_TIMEOUT = 8000;
 const MAX_RETRIES = 2;
 
-/** Keeps only the direct UDP route through the cable. Throws if there isn't one. */
-export function cableOnly(sdp, address) {
+/** Keeps only the direct UDP route from one address. Throws if there isn't one. */
+export function onlyFrom(sdp, address) {
   let kept = 0;
   const lines = sdp.split('\r\n').filter((line) => {
     if (!line.startsWith('a=candidate:')) return true;
@@ -20,7 +23,7 @@ export function cableOnly(sdp, address) {
     if (ok) kept += 1;
     return ok;
   });
-  if (!kept) throw new Error(`No video route on the cable address ${address}`);
+  if (!kept) throw new Error(`No video route from the address ${address}`);
   return lines.map((line) => line.replace(/^c=IN IP[46] .*/, 'c=IN IP4 0.0.0.0').replace(/^(a=rtcp:\d+) .*/, '$1 IN IP4 0.0.0.0')).join('\r\n');
 }
 
@@ -101,12 +104,12 @@ export class Sender {
     this.skipSound = false;
   }
 
-  async start({ session, address }, settings) {
+  async start({ session, address, route, basic }, settings) {
     this.stop();
-    const run = { session, address };
+    const run = { session, address, route };
     this.run = run;
     const preset = PRESETS[settings.quality];
-    const wantSound = settings.sound && !this.skipSound;
+    const wantSound = settings.sound && !this.skipSound && !basic;
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: { width: { max: preset.width }, height: { max: preset.height }, frameRate: { ideal: 60, max: 60 } },
@@ -124,6 +127,9 @@ export class Sender {
       return api.call('failed', 'The Mac could not record its screen. On the Mac, check System Settings, Privacy & Security, Screen & System Audio Recording.');
     }
 
+    if (basic) return this.startBasic(run);
+    const share = route === 'cable' ? 1 : NETWORK_SHARE;
+    run.bitrate = preset.bitrate * share;
     try {
       const [video] = run.stream.getVideoTracks();
       // A sound track that is already over means macOS refused to record sound.
@@ -136,7 +142,7 @@ export class Sender {
       run.pc = pc;
       const transceiver = pc.addTransceiver(video, {
         direction: 'sendonly', streams: [run.stream],
-        sendEncodings: [{ maxBitrate: preset.bitrate, maxFramerate: 60, priority: 'high', networkPriority: 'high' }],
+        sendEncodings: [{ maxBitrate: run.bitrate, maxFramerate: 60, priority: 'high', networkPriority: 'high' }],
       });
       transceiver.setCodecPreferences(preferredCodecs(RTCRtpSender.getCapabilities('video').codecs));
       if (audio) {
@@ -149,7 +155,7 @@ export class Sender {
         api.call('note', `video connection: ${why}`);
         if (this.retries++ < MAX_RETRIES) return api.call('restart-video');
         this.retries = 0;
-        api.call('failed', 'The computers found each other, but the video was blocked. On the Mac, turn on Screen-os in System Settings, Privacy & Security, Local Network. Then try again.');
+        api.call('failed', 'The computers found each other, but the video was blocked. On the Mac, turn on Screen-os in System Settings, Privacy & Security, Local Network. Then try again, or use basic mode.');
       };
       run.timer = setTimeout(() => retry('timed out'), CONNECT_TIMEOUT);
       pc.onconnectionstatechange = () => {
@@ -163,11 +169,11 @@ export class Sender {
 
       await pc.setLocalDescription();
       const parameters = transceiver.sender.getParameters();
-      parameters.degradationPreference = 'maintain-resolution';
+      parameters.degradationPreference = route === 'cable' ? 'maintain-resolution' : 'balanced';
       await transceiver.sender.setParameters(parameters).catch(() => {});
       await gathered(pc);
       if (this.run !== run) return;
-      api.call('signal', { session, message: { type: 'offer', sdp: cableOnly(pc.localDescription.sdp, address) } });
+      api.call('signal', { session, message: { type: 'offer', sdp: onlyFrom(pc.localDescription.sdp, address) } });
     } catch (err) {
       if (this.run !== run) return;
       api.call('note', `could not start video: ${err.name}: ${err.message}`);
@@ -175,12 +181,13 @@ export class Sender {
     }
   }
 
-  async answer({ session, message }, settings) {
+  async answer({ session, message }) {
     const run = this.run;
     if (!run || !run.pc || run.session !== session) return;
     // Start at a high rate instead of slowly working up to it: a cable has room to spare.
-    const top = PRESETS[settings.quality].bitrate / 1000;
-    const sdp = addFormat(message.sdp, 'video', /^(H264|VP8|VP9|AV1)$/i, `x-google-start-bitrate=${top / 2};x-google-max-bitrate=${top}`);
+    const top = run.bitrate / 1000;
+    const first = run.route === 'cable' ? top / 2 : 5000;
+    const sdp = addFormat(message.sdp, 'video', /^(H264|VP8|VP9|AV1)$/i, `x-google-start-bitrate=${first};x-google-max-bitrate=${top}`);
     try {
       await run.pc.setRemoteDescription({ type: 'answer', sdp });
     } catch (err) {
@@ -196,13 +203,49 @@ export class Sender {
     run.statsTimer = setInterval(async () => {
       const stats = await read().catch(() => null);
       if (!stats || this.run !== run) return;
-      if (stats.route && stats.route !== run.address) {
+      if (run.route === 'cable' && stats.route && stats.route !== run.address) {
         api.call('note', `video left the cable (${stats.route})`);
         api.call('failed', 'The video tried to leave the cable, so sharing was stopped.');
         return;
       }
       this.onStats(stats);
     }, 1000);
+  }
+
+  /** Basic mode: sends plain pictures over the web connection, for networks that block video. */
+  async startBasic(run) {
+    const [track] = run.stream.getVideoTracks();
+    track.onended = () => { if (this.run === run) api.call('stop'); };
+    this.onSound('off');
+    const canvas = new OffscreenCanvas(1, 1);
+    const picture = canvas.getContext('2d', { alpha: false });
+    let count = 0;
+    run.statsTimer = setInterval(() => {
+      this.onStats({ width: canvas.width, height: canvas.height, fps: count });
+      count = 0;
+    }, 1000);
+    const reader = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable.getReader();
+    try {
+      while (this.run === run) {
+        const { value: frame, done } = await reader.read(); // waits until the screen changes
+        if (done) break;
+        const began = performance.now();
+        const scale = Math.min(1, 1920 / frame.displayWidth);
+        canvas.width = Math.round(frame.displayWidth * scale);
+        canvas.height = Math.round(frame.displayHeight * scale);
+        picture.drawImage(frame, 0, 0, canvas.width, canvas.height);
+        frame.close();
+        const jpeg = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.75 });
+        if (this.run !== run) break;
+        await api.call('frame', { session: run.session, jpeg: new Uint8Array(await jpeg.arrayBuffer()) });
+        count += 1;
+        await new Promise((r) => setTimeout(r, Math.max(0, 50 - (performance.now() - began)))); // 20 a second at most
+      }
+    } catch (err) {
+      if (this.run !== run) return;
+      api.call('note', `basic mode stopped: ${err.name}: ${err.message}`);
+      api.call('failed', 'Basic mode stopped working. Try again.');
+    }
   }
 
   stop() {
@@ -226,8 +269,9 @@ export class Sender {
 // ---------- viewing ----------
 
 export class Viewer {
-  constructor({ video, onPicture }) {
-    Object.assign(this, { video, onPicture });
+  /** `send(session, message)` carries the answer back to the Mac. */
+  constructor({ video, onPicture, send }) {
+    Object.assign(this, { video, onPicture, send });
     this.pc = null;
   }
 
@@ -241,7 +285,9 @@ export class Viewer {
       if (this.video.srcObject !== stream) {
         this.video.srcObject = stream;
         this.video.play().catch(() => {});
-        this.video.requestVideoFrameCallback(() => { if (this.pc === pc) this.onPicture(); });
+        const shown = () => { if (this.pc === pc) this.onPicture(); };
+        if (this.video.requestVideoFrameCallback) this.video.requestVideoFrameCallback(shown);
+        else this.video.addEventListener('loadeddata', shown, { once: true });
       }
     };
     try {
@@ -251,9 +297,12 @@ export class Viewer {
       await pc.setLocalDescription(answer);
       await gathered(pc);
       if (this.pc !== pc) return;
-      api.call('signal', { session, message: { type: 'answer', sdp: cableOnly(pc.localDescription.sdp, address) } });
+      // A browser hides its own address, but it knows the Mac's, and that is enough to connect.
+      const { sdp } = pc.localDescription;
+      this.send(session, { type: 'answer', sdp: address ? onlyFrom(sdp, address) : sdp });
     } catch (err) {
-      api.call('note', `could not answer: ${err.name}: ${err.message}`);
+      if (inApp) api.call('note', `could not answer: ${err.name}: ${err.message}`);
+      else console.error('could not answer', err);
     }
   }
 

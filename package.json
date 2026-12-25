@@ -1,20 +1,22 @@
 {
   "name": "screen-os",
   "productName": "Screen-os",
-  "version": "1.0.0",
-  "description": "Show your MacBook screen on a Windows PC over a cable. No Wi-Fi needed.",
+  "version": "1.1.0",
+  "description": "Show your MacBook's screen on a Windows PC over Wi-Fi or a cable, in the app or any browser.",
   "main": "src/main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
     "test": "node --test test/unit/*.test.js",
     "test:e2e": "node test/e2e/run.js",
+    "test:real": "node test/real/run.js",
     "build:mac": "electron-builder --mac --publish never",
     "build:win": "electron-builder --win --publish never"
   },
   "devDependencies": {
     "electron": "45.8.2",
-    "electron-builder": "26.18.0"
+    "electron-builder": "26.18.0",
+    "playwright-core": "^1.66.1"
   },
   "author": "Ahabbtw",
   "build": {
@@ -56,7 +58,7 @@
       "hardenedRuntime": false,
       "extendInfo": {
         "NSAudioCaptureUsageDescription": "Screen-os sends your Mac's sound to the PC together with the picture.",
-        "NSLocalNetworkUsageDescription": "Screen-os uses this to reach the PC on the other end of the cable."
+        "NSLocalNetworkUsageDescription": "Screen-os uses this to reach the PC on your Wi-Fi or on the other end of the cable."
       }
     },
     "win": {

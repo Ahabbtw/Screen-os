@@ -1,21 +1,26 @@
 'use strict';
-// The Mac side: announces itself on the cable and waits for one viewer.
+// The Mac side: announces itself and waits for one viewer, either the app or a browser.
 // The Mac listens and the PC dials in, because Windows Firewall blocks incoming
 // connections by default but lets a program make outgoing ones.
 
 const net = require('net');
 const dgram = require('dgram');
 const { EventEmitter } = require('events');
-const { onLink } = require('./links');
-const { APP, VERSION, DISCOVERY_PORT, SIGNAL_PORT, Channel, cleanName } = require('./protocol');
+const { onLink, mayConnect } = require('./links');
+const { WebDoor } = require('./web');
+const { APP, VERSION, DISCOVERY_PORT, SIGNAL_PORT, Channel, cleanName, cleanCode } = require('./protocol');
+
+// How long a PC that dropped out may come back without being approved again.
+const COME_BACK_WITHIN = 5 * 60 * 1000;
 
 /**
  * Events:
- *  'request' { name }                       a new PC asks to watch
- *  'ready'   { session, name, address }     approved, start sending; `address` is our cable address
+ *  'request' { name, code, basic }          a new PC asks to watch
+ *  'ready'   { session, name, address, route, basic }   approved, start sending from `address`
  *  'signal'  { session, message }           WebRTC message from the viewer
  *  'gone'    { reason }                     the viewer left ('bye') or the connection dropped ('lost')
  *  'problem' { message }                    a port could not be opened
+ *  'web'     [url]                          addresses a browser can open
  */
 class Host extends EventEmitter {
   constructor({ id, name }) {
@@ -23,15 +28,15 @@ class Host extends EventEmitter {
     this.id = id;
     this.name = name;
     this.links = [];
-    this.servers = new Map(); // address -> { tcp, udp, link }
-    this.viewer = null;       // { channel, id, name, address, session, accepted }
-    this.approvedId = null;   // lets the same PC back in after a cable wobble
+    this.servers = new Map(); // address -> { tcp, udp, web, link }
+    this.viewer = null;       // { channel, id, name, link, basic, session, accepted }
+    this.approved = null;     // { id, until }: lets the same PC back in after a hiccup
     this.session = 0;
   }
 
   setLinks(links) {
     this.links = links;
-    if (this.viewer && !links.some((l) => l.address === this.viewer.address)) this.viewer.channel.close('lost');
+    if (this.viewer && !links.some((l) => l.address === this.viewer.link.address)) this.viewer.channel.close('lost');
     for (const [address, server] of this.servers) {
       if (!links.some((l) => l.address === address)) this.closeServer(address, server);
     }
@@ -72,6 +77,16 @@ class Host extends EventEmitter {
     entry.udp.bind(DISCOVERY_PORT, link.address, () => {
       try { entry.udp.setBroadcast(true); entry.udp.ready = true; this.announce(); } catch { /* closed meanwhile */ }
     });
+
+    entry.web = new WebDoor(link, (channel, remote) => this.converse(channel, link, remote));
+    entry.web.on('change', () => this.emit('web', this.webAddresses()));
+    entry.web.on('problem', (message) => this.emit('problem', { message }));
+  }
+
+  webAddresses() {
+    // Wi-Fi first: its address works from any computer nearby, a cable's only from the other end.
+    const links = [...this.links].sort((a, b) => (a.route === 'cable') - (b.route === 'cable'));
+    return links.map((l) => this.servers.get(l.address)?.web.url).filter(Boolean);
   }
 
   closeServer(address, entry) {
@@ -79,6 +94,7 @@ class Host extends EventEmitter {
     try { entry.tcp.close(); } catch { /* not listening */ }
     try { entry.udp.close(); } catch { /* already closed */ }
     entry.udp.ready = false;
+    entry.web.close();
   }
 
   /** Reopens anything that failed to open, e.g. because the address was not ready yet. */
@@ -106,9 +122,19 @@ class Host extends EventEmitter {
 
   onSocket(socket, link) {
     const remote = (socket.remoteAddress || '').replace(/^::ffff:/, '');
-    if (!onLink(link, remote)) return socket.destroy();
-    let viewer = null;
+    if (!mayConnect(link, remote)) return socket.destroy();
+    let talk;
     const channel = new Channel(socket, {
+      onMessage: (message) => talk.onMessage(message),
+      onClose: (reason) => talk && talk.onClose(reason),
+    });
+    talk = this.converse(channel, link);
+  }
+
+  /** Handles one viewer's side of the conversation, however it is connected. */
+  converse(channel, link) {
+    let viewer = null;
+    return {
       onMessage: (message) => {
         if (!viewer) {
           if (message.type !== 'hello') return channel.close();
@@ -117,16 +143,17 @@ class Host extends EventEmitter {
           return;
         }
         if (this.viewer !== viewer) return;
-        if (message.type === 'bye') { this.approvedId = null; return channel.close('bye'); }
+        if (message.type === 'bye') { this.approved = null; return channel.close('bye'); }
         if (viewer.accepted && message.type === 'answer') this.emit('signal', { session: message.session, message });
       },
       onClose: (reason) => {
         if (viewer && this.viewer === viewer) {
           this.viewer = null;
+          if (viewer.accepted && reason !== 'bye') this.approved = { id: viewer.id, basic: viewer.basic, until: Date.now() + COME_BACK_WITHIN };
           this.emit('gone', { reason });
         }
       },
-    });
+    };
   }
 
   onHello(channel, hello, link) {
@@ -139,21 +166,22 @@ class Host extends EventEmitter {
     if (this.viewer) { // same PC reconnecting before we noticed the old connection die
       const old = this.viewer;
       this.viewer = null;
+      if (old.accepted) this.approved = { id, basic: old.basic, until: Date.now() + COME_BACK_WITHIN };
       old.channel.close();
       this.emit('gone', { reason: 'lost' });
     }
-    const viewer = { channel, id, name: cleanName(hello.name), address: link.address, accepted: false };
+    const viewer = { channel, id, name: cleanName(hello.name), code: cleanCode(hello.code), basic: hello.basic === true, link, accepted: false };
     this.viewer = viewer;
     channel.send({ type: 'pending', name: this.name });
-    if (id && this.approvedId === id) this.accept();
-    else this.emit('request', { name: viewer.name });
+    const known = id && this.approved && this.approved.id === id && Date.now() < this.approved.until;
+    if (known && this.approved.basic === viewer.basic) this.accept();
+    else this.emit('request', { name: viewer.name, code: viewer.code, basic: viewer.basic });
     return viewer;
   }
 
   accept() {
     if (!this.viewer || this.viewer.accepted) return;
     this.viewer.accepted = true;
-    this.approvedId = this.viewer.id;
     this.begin(this.viewer);
   }
 
@@ -162,7 +190,14 @@ class Host extends EventEmitter {
 
   begin(viewer) {
     viewer.session = ++this.session;
-    this.emit('ready', { session: viewer.session, name: viewer.name, address: viewer.address });
+    const { name, link, basic, session } = viewer;
+    if (basic) viewer.channel.send({ type: 'basic', session, url: this.servers.get(link.address)?.web.openFrames() });
+    this.emit('ready', { session, name, address: link.address, route: link.route, basic });
+  }
+
+  /** Basic mode: passes one JPEG picture on to the viewer. */
+  frame(session, jpeg) {
+    if (this.viewer && this.viewer.session === session && this.viewer.basic) this.servers.get(this.viewer.link.address)?.web.sendFrame(jpeg);
   }
 
   /** Sends a WebRTC message, dropping it if it belongs to an earlier attempt. */
@@ -172,10 +207,11 @@ class Host extends EventEmitter {
 
   /** Ends the current viewer. type: 'denied' | 'stopped' | 'failed' */
   end(type, detail) {
-    this.approvedId = null;
+    this.approved = null;
     const viewer = this.viewer;
     if (!viewer) return;
     this.viewer = null;
+    this.servers.get(viewer.link.address)?.web.closeFrames();
     viewer.channel.send({ type, detail });
     viewer.channel.close();
     this.emit('gone', { reason: type });

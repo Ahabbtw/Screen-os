@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { pickLinks, onLink, broadcastOf, parseMacPorts, parseWindowsAdapters, guessAdapters, LinkWatcher } = require('../../src/net/links');
+const { pickLinks, onLink, mayConnect, broadcastOf, parseMacPorts, parseWindowsAdapters, guessAdapters, LinkWatcher } = require('../../src/net/links');
 
 const v4 = (address, netmask = '255.255.0.0', mac = '02:00:00:00:00:01') => ({ address, netmask, mac, family: 'IPv4', internal: false });
 const v6 = (address, mac = '02:00:00:00:00:01') => ({ address, netmask: 'ffff:ffff:ffff:ffff::', mac, family: 'IPv6', internal: false });
@@ -44,7 +44,7 @@ test('macOS: sorts ports into cable, wired and Wi-Fi', () => {
   assert.deepEqual(kinds, { en4: 'wired', bridge0: 'usb4', en0: 'wifi', en1: 'usb4', en7: 'wired' });
 });
 
-test('macOS: uses Thunderbolt Bridge and never Wi-Fi', () => {
+test('macOS: prefers Thunderbolt Bridge, then Wi-Fi, and ignores the rest', () => {
   const { links, pending } = pickLinks({
     lo0: [{ ...v4('127.0.0.1', '255.0.0.0'), internal: true }],
     en0: [v4('192.168.1.20', '255.255.255.0')],
@@ -53,8 +53,11 @@ test('macOS: uses Thunderbolt Bridge and never Wi-Fi', () => {
   }, parseMacPorts(MAC_PORTS));
   assert.equal(pending, false);
   assert.deepEqual(links, [{
-    name: 'bridge0', label: 'Thunderbolt Bridge', kind: 'usb4',
+    name: 'bridge0', label: 'Thunderbolt Bridge', kind: 'usb4', route: 'cable',
     address: '169.254.10.20', netmask: '255.255.0.0', broadcast: '169.254.255.255',
+  }, {
+    name: 'en0', label: 'Wi-Fi', kind: 'wifi', route: 'network',
+    address: '192.168.1.20', netmask: '255.255.255.0', broadcast: '192.168.1.255',
   }]);
 });
 
@@ -69,7 +72,8 @@ test('Windows: finds the USB4 adapter under a translated name', () => {
     'إيثرنت 2': [v4('169.254.99.1')],
     'vEthernet (WSL)': [v4('172.20.0.1', '255.255.240.0')],
   }, adapters);
-  assert.deepEqual(links.map((l) => [l.label, l.address]), [['USB4(TM) P2P Network Adapter', '169.254.99.1']]);
+  assert.deepEqual(links.map((l) => [l.label, l.address]), [
+    ['USB4(TM) P2P Network Adapter', '169.254.99.1'], ['Intel(R) Wi-Fi 7 BE200 320MHz', '192.168.1.30']]);
 });
 
 test('Windows: falls back to the hardware address if the name was garbled', () => {
@@ -84,10 +88,28 @@ test('Windows: recognises the older Thunderbolt driver, one adapter, and no adap
   assert.deepEqual(parseWindowsAdapters(''), []);
 });
 
-test('Ethernet counts only when there is no router', () => {
+test('Ethernet is a cable without a router and a network with one', () => {
   const adapters = parseWindowsAdapters(WINDOWS);
-  assert.equal(pickLinks({ Ethernet: [v4('192.168.1.5', '255.255.255.0')] }, adapters).links.length, 0);
-  assert.equal(pickLinks({ Ethernet: [v4('169.254.3.4')] }, adapters).links.length, 1);
+  const route = (address) => pickLinks({ Ethernet: [v4(address)] }, adapters).links.map((l) => l.route);
+  assert.deepEqual(route('192.168.1.5'), ['network']);
+  assert.deepEqual(route('169.254.3.4'), ['cable']);
+});
+
+test('Wi-Fi without a real address does not count', () => {
+  assert.deepEqual(pickLinks({ 'Wi-Fi': [v4('169.254.8.8')] }, parseWindowsAdapters(WINDOWS)), { links: [], pending: false });
+});
+
+test('who may connect', () => {
+  const home = { route: 'network', address: '192.168.1.5', netmask: '255.255.255.0' };
+  assert.equal(mayConnect(home, '192.168.1.77'), true);
+  assert.equal(mayConnect(home, '10.0.4.2'), true, 'another private network behind the same router');
+  assert.equal(mayConnect(home, '8.8.8.8'), false);
+  assert.equal(mayConnect(home, '172.32.0.1'), false);
+  const open = { route: 'network', address: '81.2.69.10', netmask: '255.255.255.0' };
+  assert.equal(mayConnect(open, '81.2.69.11'), true);
+  assert.equal(mayConnect(open, '192.168.1.1'), false);
+  const cable = { route: 'cable', address: '169.254.1.2', netmask: '255.255.0.0' };
+  assert.equal(mayConnect(cable, '192.168.1.1'), false);
 });
 
 test('USB4 wins over Ethernet', () => {
@@ -95,10 +117,10 @@ test('USB4 wins over Ethernet', () => {
   assert.deepEqual(links.map((l) => l.kind), ['usb4', 'wired']);
 });
 
-test('fallback guesses never pick Wi-Fi or virtual adapters', () => {
+test('fallback guesses', () => {
   const kinds = (platform, names) => guessAdapters(platform, Object.fromEntries(names.map((n) => [n, []]))).map((a) => a.kind);
   assert.deepEqual(kinds('win32', ['Wi-Fi', 'WLAN', 'vEthernet (WSL)', 'Ethernet 2']), ['wifi', 'wifi', 'other', 'wired']);
-  assert.deepEqual(kinds('darwin', ['en0', 'bridge0', 'utun3']), ['other', 'usb4', 'other']);
+  assert.deepEqual(kinds('darwin', ['en0', 'bridge0', 'utun3']), ['wifi', 'usb4', 'other']);
 });
 
 test('address maths', () => {

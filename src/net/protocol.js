@@ -3,9 +3,10 @@
 // Every message is one line of JSON.
 
 const APP = 'screen-os';
-const VERSION = 1;
+const VERSION = 2;
 const DISCOVERY_PORT = 47810; // UDP, on the Mac
 const SIGNAL_PORT = 47811;    // TCP, on the Mac
+const WEB_PORT = 8090;        // HTTP, on the Mac, for viewing in a browser
 const MAX_LINE = 512 * 1024;
 const PING_EVERY = 1500;
 const DEAD_AFTER = 5000;
@@ -66,4 +67,7 @@ class Channel {
   }
 }
 
-module.exports = { APP, VERSION, DISCOVERY_PORT, SIGNAL_PORT, Channel, cleanName };
+/** The four digits shown on both computers, so you can tell you're approving your own PC. */
+const cleanCode = (code) => (/^\d{4}$/.test(code) ? String(code) : '');
+
+module.exports = { APP, VERSION, DISCOVERY_PORT, SIGNAL_PORT, WEB_PORT, Channel, cleanName, cleanCode };

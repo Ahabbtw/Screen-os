@@ -1,53 +1,50 @@
 # Screen-os
 
-Shows your MacBook's screen, with sound, on a Windows PC over a USB-C cable. No Wi-Fi, internet or account needed.
-
-## Will it work with your computers?
-
-**USB-C to USB-C** works when all three of these support Thunderbolt or USB4:
-
-| | What you need | How to tell |
-|---|---|---|
-| MacBook | Any MacBook Air or Pro with USB-C, on macOS 13 or newer | The 12-inch MacBook and MacBook Neo don't have Thunderbolt |
-| PC | Windows 10 or 11 with a Thunderbolt or USB4 USB-C port | A lightning bolt or "40" beside the port, or "USB4" or "Thunderbolt" in the specs |
-| Cable | A Thunderbolt 3, 4 or 5 cable, or a USB4 cable | A lightning bolt or "40" on the plug. Most charging cables, including the one in the MacBook box, won't work |
-
-**HDMI to HDMI** can't work directly. The HDMI ports on both laptops only send video, so neither one can receive it. With an HDMI-to-USB capture adapter on the PC, it works: open the **HDMI adapter** tab in the app. This also covers PCs without Thunderbolt or USB4.
+Shows your MacBook's screen, with sound, on a Windows PC over Wi-Fi. The PC only needs a web browser. No internet or account needed.
 
 ## Use it
 
-1. Open Screen-os on both computers.
-2. Connect them with the cable. The first time can take up to a minute.
-3. On the Mac, choose **Share screen**.
+1. Put the Mac and the PC on the same Wi-Fi.
+2. Open Screen-os on the Mac. It shows an address, such as `192.168.1.20:8090`.
+3. On the PC, type that address into Edge or Chrome and choose **View screen**.
+4. On the Mac, check that the code matches and choose **Share screen**.
 
-On the PC, double-click the picture or press F11 for full screen.
+There is also a Windows app, which finds the Mac by itself. You don't need it.
 
-### First time on the Mac
+## Install it on the Mac
 
-1. The app isn't registered with Apple, so macOS blocks it at first. Try to open it once, then go to **System Settings > Privacy & Security** and choose **Open Anyway**.
-2. Allow **Screen & System Audio Recording** when the app asks, then reopen it.
-3. Allow **Local Network** when macOS asks. The cable counts as a local network.
+You need macOS 13 or newer. Sound needs macOS 14.2 or newer.
 
-Sound needs macOS 14.2 or newer.
+1. Open the `.dmg` and drag Screen-os to **Applications**. Use `arm64` for M-series MacBooks and `x64` for Intel ones.
+2. Open Screen-os. The app isn't registered with Apple, so macOS blocks it the first time. Go to **System Settings > Privacy & Security**, scroll down, and choose **Open Anyway**.
+3. Allow **Screen & System Audio Recording** when the app asks, then reopen it.
+4. Allow **Local Network** when macOS asks.
 
-### First time on the PC
+If macOS says the app is damaged or won't offer **Open Anyway**, run this in Terminal and open the app again:
 
-Windows may say "Windows protected your PC". Choose **More info**, then **Run anyway**. If the firewall asks about Screen-os, either answer works.
+```bash
+xattr -dr com.apple.quarantine /Applications/Screen-os.app
+```
 
-## If it doesn't connect
+## If it doesn't work
 
-Open **Cable check** at the bottom of the window on either computer.
+- **The PC's browser can't open the address:** check that both computers are on the same Wi-Fi, not one on a guest network, and turn off any VPN. Many office, school and hotel networks stop computers from reaching each other. The next tip gets around that.
+- **No shared Wi-Fi, or it's blocked:** on the PC, turn on **Settings > Network & internet > Mobile hotspot**, join that hotspot from the Mac, and use the new address the Mac shows.
+- **The page opens but the video doesn't start:** on the Mac, turn on Screen-os under **System Settings > Privacy & Security > Local Network**. If it still fails, choose **Use basic mode**.
+- **The picture stutters:** choose **Fastest** under Picture on the Mac, or use 5 GHz Wi-Fi.
+- **Still stuck:** open **Connection check** in the app, choose **Copy details for help**, and include that text when you ask.
 
-- **Cable link: Not connected** on both: it's almost always the cable. Try one marked Thunderbolt or USB4, and try the other USB-C ports on the PC.
-- **Connected on one side only**: on the Mac, make sure **System Settings > Network** lists **Thunderbolt Bridge**. On the PC, install the maker's Thunderbolt or USB4 driver.
-- **Connected on both, but they don't find each other**: turn off any VPN. Then type the Mac's cable address, shown in its Cable check, into the one on the PC.
-- **Still stuck**: choose **Copy details for help** and include that text when you ask.
+## Using a cable instead
+
+- **USB-C to USB-C:** works by itself if the MacBook, the PC's port and the cable all support Thunderbolt or USB4. Most charging cables don't. The app uses the cable when there is one, and carries on over Wi-Fi if you unplug it.
+- **HDMI:** the HDMI ports on both laptops only send video, so a plain cable can't work. With an HDMI-to-USB capture adapter on the PC, use the **HDMI adapter** tab in the Windows app.
 
 ## Privacy
 
-- The app only uses the network adapter that the cable creates. It never sends the picture over Wi-Fi.
-- Nothing is captured until you choose **Share screen** on the Mac. The video is encrypted.
-- If the cable comes loose, the same PC reconnects by itself. After you stop sharing, it has to ask again.
+- Nothing is captured until you choose **Share screen** on the Mac, and only one viewer can watch at a time.
+- The picture and sound go straight from the Mac to the PC and are encrypted. Basic mode is not encrypted, so only use it on a network you trust.
+- While the app is open, other devices on the same network can ask to watch. If you didn't ask, or the code doesn't match, choose **Don't share**.
+- If the connection drops, the same PC can come back for five minutes without asking. After you choose **Stop sharing**, it has to ask again.
 
 ## Development
 
@@ -55,10 +52,11 @@ Open **Cable check** at the bottom of the window on either computer.
 npm install
 npm start              # Mac: shares. Windows: views.
 npm test               # unit tests
+npm run test:real      # shares this computer's real screen and watches it
 npm run build:mac      # on a Mac
 npm run build:win      # on Windows
 ```
 
-`npm run test:e2e` runs two real copies of the app joined by a simulated cable. It needs Linux, root, Playwright, Xvfb, PulseAudio, iproute2, iptables and the X11 utilities.
+`npm run test:e2e` joins two copies of the app through simulated Wi-Fi and cables. It needs Linux, root, Playwright with Chromium, Xvfb, PulseAudio, iproute2, iptables and the X11 utilities.
 
-`Screen-os --report` prints what the app can see about the cable, then quits.
+`Screen-os --report` prints what the app can see about its connections, then quits.

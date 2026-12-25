@@ -1,0 +1,19 @@
+name: Permission experiment
+on: { push: { branches: [claude/mac-permission-test] } }
+permissions: { contents: read }
+jobs:
+  perm:
+    strategy: { fail-fast: false, matrix: { os: [macos-15-intel, macos-15, macos-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci && node node_modules/electron/install.js
+      - run: (brew install cliclick > /dev/null 2>&1; which cliclick) & (npx electron-builder --mac dir --publish never > build.log 2>&1; tail -3 build.log) & wait
+      - run: bash perm/run.sh 2>&1
+        timeout-minutes: 6
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'perm-${{ matrix.os }}', path: shots }

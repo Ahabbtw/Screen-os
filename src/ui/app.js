@@ -7,7 +7,12 @@ const show = (id, on) => { $(id).hidden = !on; };
 let state = await api.call('get-state');
 const sending = state.role === 'send';
 let sendStats = '';
-let soundState = 'off';
+const HINTS = {
+  'ask-screen': 'Still waiting for macOS. If it’s asking whether Screen-os may record the screen, choose Allow.',
+  'ask-sound': 'The picture is shared. If macOS is asking whether Screen-os may record sound, choose Allow to add the sound.',
+  'no-sound': 'The picture is shared, but not the sound. To add it, allow Screen-os under System Audio Recording in System Settings, then share again.',
+};
+let hint = '';           // what the Mac's owner may need to do, see Sender
 let screens = [];
 let pickedScreen = null;
 let searchingSince = 0;
@@ -94,8 +99,8 @@ function draw() {
   $('sound').checked = state.settings.sound;
 
   const notice = !sending ? ''
-    : phase === 'sharing' && soundState === 'blocked'
-      ? 'The picture is shared, but not the sound. To add it, allow Screen-os under System Audio Recording in System Settings, then share again.'
+    : phase === 'sharing' && hint
+      ? HINTS[hint]
       : phase === 'waiting' && state.problem ? `Last time: ${state.problem}` : '';
   $('notice').textContent = notice;
   show('notice', !!notice);
@@ -190,9 +195,10 @@ if (sending) {
   document.title = 'Screen-os';
   const sender = new Sender({
     onStats: (stats) => { sendStats = describe(stats); draw(); },
-    onSound: (value) => { soundState = value; draw(); },
+    onHint: (value) => { hint = value; draw(); },
   });
   window.startSending = (info) => { sendStats = ''; sender.start(info, { ...state.settings }); };
+  window.addSound = (session) => { sender.addSound(session); };
   api.on('signal', (info) => { if (info.message.type === 'answer') sender.answer(info); });
   api.on('stop-sending', () => { sender.reset(); sendStats = ''; });
   $('quality').onchange = () => api.call('set-settings', { quality: $('quality').value });

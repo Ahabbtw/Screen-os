@@ -40,6 +40,13 @@ async function openApp() {
       let value;
       if (op === 'eval') value = await page.evaluate(arg);
       else if (op === 'reload') await page.reload();
+      else if (op === 'slow-replies') { // replies to the page's messages arrive late, as on busy Wi-Fi
+        await page.route('**/send?*', async (route) => {
+          const response = await route.fetch();
+          await new Promise((r) => setTimeout(r, 1000));
+          await route.fulfill({ response });
+        });
+      }
       else if (op === 'click') await page.click(arg, { timeout: 5000 });
       else if (op === 'move') { await page.mouse.move(200, 200); await page.mouse.move(210, 220); }
       else if (op === 'fill') await page.fill(arg[0], arg[1]);

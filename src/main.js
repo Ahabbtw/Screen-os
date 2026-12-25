@@ -223,6 +223,7 @@ function wireRequests() {
       host.end('failed', state.problem);
     });
     handle('restart-video', () => host.restart());
+    handle('want-sound', (id) => { win.webContents.executeJavaScript(`window.addSound(${Number(id)})`, true).catch((err) => note('addSound failed', String(err))); });
     handle('frame', ({ session: id, jpeg }) => host.frame(id, Buffer.from(jpeg)));
     handle('ask-permission', askForPermission);
     handle('relaunch', () => { app.relaunch(); app.quit(); });
@@ -271,7 +272,9 @@ function secureSession() {
   ses.setDisplayMediaRequestHandler(async (request, callback) => {
     try {
       if (role !== 'send' || !host.viewer || !host.viewer.accepted) return callback(null);
+      note('capture requested', request.audioRequested ? 'with sound' : 'picture');
       const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+      note('screens found:', sources.length);
       const source = sources.find((s) => s.id === pickedSource) || sources[0];
       if (!source) return callback(null);
       callback(request.audioRequested ? { video: source, audio: 'loopback' } : { video: source });

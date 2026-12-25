@@ -3,7 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const calls = [
   'get-state', 'set-settings', 'recheck', 'signal', 'note', 'fullscreen', 'keep-awake', 'copy-report', 'copy-address',
-  'list-screens', 'pick-screen', 'accept', 'decline', 'stop', 'failed', 'restart-video', 'frame', 'ask-permission', 'relaunch',
+  'list-screens', 'pick-screen', 'accept', 'decline', 'stop', 'failed', 'restart-video', 'want-sound', 'frame', 'ask-permission', 'relaunch',
   'leave', 'retry', 'retry-basic', 'pause', 'connect-to',
 ];
 const events = ['state', 'signal', 'basic', 'stop-sending', 'fullscreen'];

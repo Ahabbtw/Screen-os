@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const { _electron, chromium } = require(process.env.PLAYWRIGHT || 'playwright-core');
 
 const root = path.join(__dirname, '../..');
@@ -51,7 +52,12 @@ async function checkPicture(page, name) {
   const { app: macApp, page: mac } = await openApp('send');
   const step = async (name, fn) => {
     try { console.log(`ok   ${name}: ${JSON.stringify(await fn()) ?? ''}`); }
-    catch (err) { await mac.screenshot({ path: path.join(shots, 'failed-sender.png') }).catch(() => {}); console.log(`FAIL ${name}\n     ${err.message}`); throw err; }
+    catch (err) {
+      // Everything on the display, including questions from macOS itself.
+      if (process.platform === 'darwin') try { execFileSync('screencapture', ['-x', path.join(shots, 'failed-display.png')], { timeout: 10000 }); } catch { /* not allowed */ }
+      await mac.screenshot({ path: path.join(shots, 'failed-sender.png') }).catch(() => {}); console.log(`FAIL ${name}\n     ${err.message}`);
+      throw err;
+    }
   };
   const said = () => mac.evaluate(() => `${document.getElementById('detail').textContent} ${document.getElementById('notice').textContent}`.trim());
   try {

@@ -118,7 +118,7 @@ async function open(ns, role, display, env = {}, address = '') {
       if (/^#(stats-toggle|full|mute|disconnect|leave)$/.test(sel)) await call('move');
       return call('click', sel);
     },
-    pixel: () => call('pixel'), fill: (sel, text) => call('fill', [sel, text]), quit: () => call('quit'), reload: () => call('reload'),
+    pixel: () => call('pixel'), fill: (sel, text) => call('fill', [sel, text]), quit: () => call('quit'), reload: () => call('reload'), slowReplies: () => call('slow-replies'),
     shot: async (name) => { if (shots) await call('shot', path.join(shots, `${lane}-${name}.png`)); },
     title: () => call('eval', "document.getElementById('title').textContent"),
     until: async (js, what, ms = 20000) => {
@@ -211,6 +211,14 @@ async function browserLane(step, mac, apps) {
     await ask(); await mac.click('[data-call=decline]'); await pc.untilTitle('didn’t share');
     await ask(); await mac.click('[data-call=accept]'); await pc.until(PICTURE, 'a picture');
     await pc.click('#leave'); await pc.untilTitle('Disconnected'); await mac.untilTitle('Ready to share');
+  });
+  await step('Disconnect stays disconnected even when replies are slow', async () => {
+    await pc.slowReplies();
+    await ask(); await mac.click('[data-call=accept]'); await pc.until(PICTURE, 'a picture');
+    await pc.click('#leave');
+    await sleep(4000); // longer than the page waits before it reconnects after a lost connection
+    assert.equal(await pc.title(), 'Disconnected');
+    assert.equal(await mac.title(), 'Ready to share');
   });
   await step('when video is blocked, basic mode still works', async () => {
     sh(`ip netns exec ${MAC} iptables -A OUTPUT -p udp -j DROP`);

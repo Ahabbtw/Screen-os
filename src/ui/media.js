@@ -97,11 +97,11 @@ export function meter(pc, direction) {
 // ---------- sending ----------
 
 export class Sender {
-  constructor({ onStats, onSound }) {
-    Object.assign(this, { onStats, onSound });
+  /** `onHint` gets 'ask-screen' or 'ask-sound' while macOS seems to be asking, 'no-sound', or ''. */
+  constructor({ onStats, onHint }) {
+    Object.assign(this, { onStats, onHint });
     this.run = null;
     this.retries = 0;
-    this.skipSound = false;
   }
 
   async start({ session, address, route, basic }, settings) {
@@ -109,32 +109,34 @@ export class Sender {
     const run = { session, address, route };
     this.run = run;
     const preset = PRESETS[settings.quality];
-    const wantSound = settings.sound && !this.skipSound && !basic;
+    this.onHint('');
+    // macOS answers only once the user has dealt with its permission message, which is easy to miss.
+    run.hint = setTimeout(() => this.onHint('ask-screen'), 4000);
+    run.timer = setTimeout(() => {
+      api.call('note', 'capture never started');
+      api.call('failed', 'macOS didn’t let Screen-os record the screen. On the Mac, quit Screen-os, open it again, and choose Allow if macOS asks.');
+    }, 60000);
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: { width: { max: preset.width }, height: { max: preset.height }, frameRate: { ideal: 60, max: 60 } },
-        audio: wantSound ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false,
       });
       if (this.run !== run) return stream.getTracks().forEach((t) => t.stop());
       run.stream = stream;
     } catch (err) {
       if (this.run !== run) return;
-      api.call('note', `capture failed: ${err.name}: ${err.message} (sound: ${wantSound})`);
-      if (wantSound) { // the picture matters more than the sound
-        this.skipSound = true;
-        return api.call('restart-video');
-      }
+      api.call('note', `capture failed: ${err.name}: ${err.message}`);
       return api.call('failed', 'The Mac could not record its screen. On the Mac, check System Settings, Privacy & Security, Screen & System Audio Recording.');
+    } finally {
+      clearTimeout(run.hint);
+      clearTimeout(run.timer);
     }
+    this.onHint('');
 
     if (basic) return this.startBasic(run);
     const share = route === 'cable' ? 1 : NETWORK_SHARE;
     run.bitrate = preset.bitrate * share;
     try {
       const [video] = run.stream.getVideoTracks();
-      // A sound track that is already over means macOS refused to record sound.
-      const audio = run.stream.getAudioTracks().find((t) => t.readyState === 'live');
-      this.onSound(!settings.sound ? 'off' : audio ? 'on' : 'blocked');
       video.contentHint = 'motion';
       video.onended = () => { if (this.run === run) api.call('stop'); };
 
@@ -145,8 +147,8 @@ export class Sender {
         sendEncodings: [{ maxBitrate: run.bitrate, maxFramerate: 60, priority: 'high', networkPriority: 'high' }],
       });
       transceiver.setCodecPreferences(preferredCodecs(RTCRtpSender.getCapabilities('video').codecs));
-      if (audio) {
-        pc.addTransceiver(audio, { direction: 'sendonly', streams: [run.stream], sendEncodings: [{ maxBitrate: 256_000 }] });
+      if (settings.sound) { // empty for now, see addSound
+        run.sound = pc.addTransceiver('audio', { direction: 'sendonly', streams: [run.stream], sendEncodings: [{ maxBitrate: 256_000 }] }).sender;
       }
 
       const retry = (why) => {
@@ -164,6 +166,7 @@ export class Sender {
           clearTimeout(run.timer);
           this.retries = 0;
           this.watch(run);
+          if (run.sound && !run.soundAsked) { run.soundAsked = true; api.call('want-sound', session); }
         }
       };
 
@@ -179,6 +182,34 @@ export class Sender {
       api.call('note', `could not start video: ${err.name}: ${err.message}`);
       api.call('failed', `The video could not start: ${err.message}`);
     }
+  }
+
+  /**
+   * Adds the sound once the picture is up. macOS has a separate permission for sound, and
+   * asking for both at once would hold back the picture until the user answers.
+   */
+  async addSound(session) {
+    const run = this.run;
+    if (!run || run.session !== session) return;
+    const hint = setTimeout(() => { if (this.run === run) this.onHint('ask-sound'); }, 3000);
+    let track;
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({ // sound only comes along with a picture
+        video: { width: { max: 320 }, height: { max: 200 }, frameRate: { max: 1 } },
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      });
+      stream.getVideoTracks().forEach((t) => t.stop());
+      [track] = stream.getAudioTracks();
+    } catch (err) {
+      api.call('note', `no sound: ${err.name}: ${err.message}`);
+    }
+    clearTimeout(hint);
+    if (this.run !== run) return track && track.stop();
+    // A track that is already over means macOS refused to record sound.
+    if (!track || track.readyState !== 'live') return this.onHint('no-sound');
+    run.soundTrack = track;
+    await run.sound.replaceTrack(track).catch(() => {});
+    if (this.run === run) this.onHint('');
   }
 
   async answer({ session, message }) {
@@ -216,7 +247,6 @@ export class Sender {
   async startBasic(run) {
     const [track] = run.stream.getVideoTracks();
     track.onended = () => { if (this.run === run) api.call('stop'); };
-    this.onSound('off');
     const canvas = new OffscreenCanvas(1, 1);
     const picture = canvas.getContext('2d', { alpha: false });
     let count = 0;
@@ -252,9 +282,11 @@ export class Sender {
     const run = this.run;
     this.run = null;
     if (!run) return;
+    clearTimeout(run.hint);
     clearTimeout(run.timer);
     clearInterval(run.statsTimer);
     if (run.pc) run.pc.close();
+    if (run.soundTrack) run.soundTrack.stop();
     if (run.stream) run.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
   }
 
@@ -262,7 +294,7 @@ export class Sender {
   reset() {
     this.stop();
     this.retries = 0;
-    this.skipSound = false;
+    this.onHint('');
   }
 }
 

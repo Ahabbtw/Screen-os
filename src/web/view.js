@@ -121,9 +121,14 @@ function connect(basic, again = false) {
 $('go').onclick = () => connect(false);
 $('basic').onclick = () => connect(true);
 $('leave').onclick = async () => {
-  const leaving = events;
-  await post({ type: 'bye' });
-  if (events === leaving) finish('Disconnected', 'You’re no longer viewing the Mac.', { button: 'Connect' });
+  // Stop listening first: the Mac hangs up when it hears this, which must not look like a lost connection.
+  events.onerror = null;
+  events.onmessage = null;
+  clearInterval(timer);
+  stopPicture();
+  say('Disconnecting', 'One moment.', { button: null });
+  await Promise.race([post({ type: 'bye' }), new Promise((done) => setTimeout(done, 2000))]);
+  finish('Disconnected', 'You’re no longer viewing the Mac.', { button: 'Connect' });
 };
 $('mute').onclick = () => {
   $('video').muted = !$('video').muted;

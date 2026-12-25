@@ -166,7 +166,7 @@ export class Sender {
           clearTimeout(run.timer);
           this.retries = 0;
           this.watch(run);
-          if (run.sound && !run.soundAsked) { run.soundAsked = true; api.call('want-sound', session); }
+          if (run.sound && !run.soundPage) this.prepareSound(run);
         }
       };
 
@@ -184,9 +184,18 @@ export class Sender {
     }
   }
 
+  async prepareSound(run) {
+    run.soundPage = Object.assign(document.createElement('iframe'), { src: 'sound.html', hidden: true });
+    const loaded = new Promise((resolve) => { run.soundPage.onload = resolve; });
+    document.body.append(run.soundPage);
+    await loaded;
+    if (this.run === run) api.call('want-sound', run.session);
+  }
+
   /**
    * Adds the sound once the picture is up. macOS has a separate permission for sound, and
-   * asking for both at once would hold back the picture until the user answers.
+   * asking for both at once would hold back the picture until the user answers. A page also
+   * handles one request at a time, so this one gets a page of its own that can be thrown away.
    */
   async addSound(session) {
     const run = this.run;
@@ -194,7 +203,7 @@ export class Sender {
     const hint = setTimeout(() => { if (this.run === run) this.onHint('ask-sound'); }, 3000);
     let track;
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({ // sound only comes along with a picture
+      const stream = await run.soundPage.contentWindow.navigator.mediaDevices.getDisplayMedia({ // sound only comes along with a picture
         video: { width: { max: 320 }, height: { max: 200 }, frameRate: { max: 1 } },
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       });
@@ -287,6 +296,7 @@ export class Sender {
     clearInterval(run.statsTimer);
     if (run.pc) run.pc.close();
     if (run.soundTrack) run.soundTrack.stop();
+    if (run.soundPage) run.soundPage.remove(); // also withdraws a request macOS hasn't answered
     if (run.stream) run.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
   }
 

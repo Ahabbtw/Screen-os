@@ -53,11 +53,13 @@ async function checkPicture(page, name) {
   const step = async (name, fn) => {
     try { console.log(`ok   ${name}: ${JSON.stringify(await fn()) ?? ''}`); }
     catch (err) {
-      // Everything on the display, including questions from macOS itself.
-      if (process.platform === 'darwin') try { execFileSync('screencapture', ['-x', path.join(shots, 'failed-display.png')], { timeout: 10000 }); } catch { /* not allowed */ }
+      display('failed-display');
       await mac.screenshot({ path: path.join(shots, 'failed-sender.png') }).catch(() => {}); console.log(`FAIL ${name}\n     ${err.message}`);
       throw err;
     }
+  };
+  const display = (name) => { // everything on the display, including questions from macOS itself
+    if (process.platform === 'darwin') try { execFileSync('screencapture', ['-x', path.join(shots, `${name}.png`)], { timeout: 10000 }); } catch { /* not allowed */ }
   };
   const said = () => mac.evaluate(() => `${document.getElementById('detail').textContent} ${document.getElementById('notice').textContent}`.trim());
   try {
@@ -77,6 +79,7 @@ async function checkPicture(page, name) {
       await title(mac, 'Share your screen with');
       await mac.click('[data-call=accept]');
       const seen = await checkPicture(page, 'browser');
+      display('display');
       return { ...seen, sender: await said() };
     });
     await step('basic mode', async () => {

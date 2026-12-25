@@ -1,0 +1,308 @@
+// Screen capture and the video connection.
+
+const api = window.api;
+
+export const PRESETS = {
+  fast: { width: 1920, height: 1200, bitrate: 20_000_000 },
+  balanced: { width: 2560, height: 1600, bitrate: 40_000_000 },
+  sharp: { width: 3840, height: 2400, bitrate: 80_000_000 },
+};
+const CONNECT_TIMEOUT = 8000;
+const MAX_RETRIES = 2;
+
+/** Keeps only the direct UDP route through the cable. Throws if there isn't one. */
+export function cableOnly(sdp, address) {
+  let kept = 0;
+  const lines = sdp.split('\r\n').filter((line) => {
+    if (!line.startsWith('a=candidate:')) return true;
+    const [, , transport, , ip, , , type] = line.split(' ');
+    const ok = transport.toLowerCase() === 'udp' && ip === address && type === 'host';
+    if (ok) kept += 1;
+    return ok;
+  });
+  if (!kept) throw new Error(`No video route on the cable address ${address}`);
+  return lines.map((line) => line.replace(/^c=IN IP[46] .*/, 'c=IN IP4 0.0.0.0').replace(/^(a=rtcp:\d+) .*/, '$1 IN IP4 0.0.0.0')).join('\r\n');
+}
+
+/** Adds settings to the format line of every codec that `match` accepts. */
+export function addFormat(sdp, kind, match, extra) {
+  return sdp.split(/(?=^m=)/m).map((section) => {
+    if (!section.startsWith(`m=${kind} `)) return section;
+    for (const [, id, codec] of section.matchAll(/^a=rtpmap:(\d+) ([^/\r\n]+)/gm)) {
+      if (!match.test(codec)) continue;
+      const fmtp = new RegExp(`^a=fmtp:${id} [^\\r\\n]*`, 'm');
+      section = fmtp.test(section)
+        ? section.replace(fmtp, (line) => `${line};${extra}`)
+        : section.replace(new RegExp(`^a=rtpmap:${id} [^\\r\\n]*`, 'm'), (line) => `${line}\r\na=fmtp:${id} ${extra}`);
+    }
+    return section;
+  }).join('');
+}
+
+/** H.264 first: both computers have a dedicated chip for it. */
+export function preferredCodecs(codecs) {
+  const rank = ({ mimeType, sdpFmtpLine = '' }) => {
+    const type = mimeType.toLowerCase();
+    if (type === 'video/h264') {
+      if (!sdpFmtpLine.includes('packetization-mode=1')) return 5;
+      return /profile-level-id=64/i.test(sdpFmtpLine) ? 0 : /profile-level-id=42e0/i.test(sdpFmtpLine) ? 1 : 2;
+    }
+    if (type === 'video/vp9') return 3;
+    if (type === 'video/vp8') return 4;
+    return 6;
+  };
+  return codecs.map((c, i) => [rank(c), i, c]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((e) => e[2]);
+}
+
+function gathered(pc) {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 3000);
+    pc.addEventListener('icegatheringstatechange', () => {
+      if (pc.iceGatheringState === 'complete') { clearTimeout(timer); resolve(); }
+    });
+  });
+}
+
+/** Reads the numbers shown under "Details". */
+export function meter(pc, direction) {
+  let last = null;
+  return async () => {
+    const report = await pc.getStats();
+    const all = [...report.values()];
+    const rtp = all.find((s) => s.type === `${direction}-rtp` && s.kind === 'video');
+    const transport = all.find((s) => s.type === 'transport');
+    const pair = transport && report.get(transport.selectedCandidatePairId);
+    const local = pair && report.get(pair.localCandidateId);
+    const codec = rtp && report.get(rtp.codecId);
+    const bytes = rtp ? (rtp.bytesReceived ?? rtp.bytesSent ?? 0) : 0;
+    const now = performance.now();
+    const mbps = last ? ((bytes - last.bytes) * 8) / (now - last.now) / 1000 : 0;
+    last = { bytes, now };
+    return {
+      width: rtp?.frameWidth, height: rtp?.frameHeight, fps: Math.round(rtp?.framesPerSecond || 0), mbps,
+      frames: rtp?.framesDecoded ?? rtp?.framesEncoded ?? 0,
+      codec: codec?.mimeType.split('/')[1],
+      engine: rtp?.decoderImplementation || rtp?.encoderImplementation,
+      buffer: rtp?.jitterBufferEmittedCount ? (rtp.jitterBufferDelay / rtp.jitterBufferEmittedCount) * 1000 : undefined,
+      trip: pair?.currentRoundTripTime === undefined ? undefined : pair.currentRoundTripTime * 1000,
+      route: local?.address,
+    };
+  };
+}
+
+// ---------- sending ----------
+
+export class Sender {
+  constructor({ onStats, onSound }) {
+    Object.assign(this, { onStats, onSound });
+    this.run = null;
+    this.retries = 0;
+    this.skipSound = false;
+  }
+
+  async start({ session, address }, settings) {
+    this.stop();
+    const run = { session, address };
+    this.run = run;
+    const preset = PRESETS[settings.quality];
+    const wantSound = settings.sound && !this.skipSound;
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { width: { max: preset.width }, height: { max: preset.height }, frameRate: { ideal: 60, max: 60 } },
+        audio: wantSound ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false,
+      });
+      if (this.run !== run) return stream.getTracks().forEach((t) => t.stop());
+      run.stream = stream;
+    } catch (err) {
+      if (this.run !== run) return;
+      api.call('note', `capture failed: ${err.name}: ${err.message} (sound: ${wantSound})`);
+      if (wantSound) { // the picture matters more than the sound
+        this.skipSound = true;
+        return api.call('restart-video');
+      }
+      return api.call('failed', 'The Mac could not record its screen. On the Mac, check System Settings, Privacy & Security, Screen & System Audio Recording.');
+    }
+
+    try {
+      const [video] = run.stream.getVideoTracks();
+      // A sound track that is already over means macOS refused to record sound.
+      const audio = run.stream.getAudioTracks().find((t) => t.readyState === 'live');
+      this.onSound(!settings.sound ? 'off' : audio ? 'on' : 'blocked');
+      video.contentHint = 'motion';
+      video.onended = () => { if (this.run === run) api.call('stop'); };
+
+      const pc = new RTCPeerConnection({ iceServers: [] });
+      run.pc = pc;
+      const transceiver = pc.addTransceiver(video, {
+        direction: 'sendonly', streams: [run.stream],
+        sendEncodings: [{ maxBitrate: preset.bitrate, maxFramerate: 60, priority: 'high', networkPriority: 'high' }],
+      });
+      transceiver.setCodecPreferences(preferredCodecs(RTCRtpSender.getCapabilities('video').codecs));
+      if (audio) {
+        pc.addTransceiver(audio, { direction: 'sendonly', streams: [run.stream], sendEncodings: [{ maxBitrate: 256_000 }] });
+      }
+
+      const retry = (why) => {
+        if (this.run !== run || run.over) return;
+        run.over = true;
+        api.call('note', `video connection: ${why}`);
+        if (this.retries++ < MAX_RETRIES) return api.call('restart-video');
+        this.retries = 0;
+        api.call('failed', 'The computers found each other, but the video was blocked. On the Mac, turn on Screen-os in System Settings, Privacy & Security, Local Network. Then try again.');
+      };
+      run.timer = setTimeout(() => retry('timed out'), CONNECT_TIMEOUT);
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'failed') retry('failed');
+        if (pc.connectionState === 'connected') {
+          clearTimeout(run.timer);
+          this.retries = 0;
+          this.watch(run);
+        }
+      };
+
+      await pc.setLocalDescription();
+      const parameters = transceiver.sender.getParameters();
+      parameters.degradationPreference = 'maintain-resolution';
+      await transceiver.sender.setParameters(parameters).catch(() => {});
+      await gathered(pc);
+      if (this.run !== run) return;
+      api.call('signal', { session, message: { type: 'offer', sdp: cableOnly(pc.localDescription.sdp, address) } });
+    } catch (err) {
+      if (this.run !== run) return;
+      api.call('note', `could not start video: ${err.name}: ${err.message}`);
+      api.call('failed', `The video could not start: ${err.message}`);
+    }
+  }
+
+  async answer({ session, message }, settings) {
+    const run = this.run;
+    if (!run || !run.pc || run.session !== session) return;
+    // Start at a high rate instead of slowly working up to it: a cable has room to spare.
+    const top = PRESETS[settings.quality].bitrate / 1000;
+    const sdp = addFormat(message.sdp, 'video', /^(H264|VP8|VP9|AV1)$/i, `x-google-start-bitrate=${top / 2};x-google-max-bitrate=${top}`);
+    try {
+      await run.pc.setRemoteDescription({ type: 'answer', sdp });
+    } catch (err) {
+      if (this.run !== run) return;
+      api.call('note', `answer refused: ${err.message}`);
+      api.call('failed', 'The two computers could not agree on a video format. Install the same Screen-os version on both.');
+    }
+  }
+
+  watch(run) {
+    const read = meter(run.pc, 'outbound');
+    clearInterval(run.statsTimer);
+    run.statsTimer = setInterval(async () => {
+      const stats = await read().catch(() => null);
+      if (!stats || this.run !== run) return;
+      if (stats.route && stats.route !== run.address) {
+        api.call('note', `video left the cable (${stats.route})`);
+        api.call('failed', 'The video tried to leave the cable, so sharing was stopped.');
+        return;
+      }
+      this.onStats(stats);
+    }, 1000);
+  }
+
+  stop() {
+    const run = this.run;
+    this.run = null;
+    if (!run) return;
+    clearTimeout(run.timer);
+    clearInterval(run.statsTimer);
+    if (run.pc) run.pc.close();
+    if (run.stream) run.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+  }
+
+  /** Called when sharing ends for good, so the next viewer starts fresh. */
+  reset() {
+    this.stop();
+    this.retries = 0;
+    this.skipSound = false;
+  }
+}
+
+// ---------- viewing ----------
+
+export class Viewer {
+  constructor({ video, onPicture }) {
+    Object.assign(this, { video, onPicture });
+    this.pc = null;
+  }
+
+  async offer({ session, message, address }) {
+    this.stop();
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    this.pc = pc;
+    this.read = meter(pc, 'inbound');
+    pc.ontrack = ({ receiver, streams: [stream] }) => {
+      receiver.jitterBufferTarget = 0; // show each frame as soon as it arrives
+      if (this.video.srcObject !== stream) {
+        this.video.srcObject = stream;
+        this.video.play().catch(() => {});
+        this.video.requestVideoFrameCallback(() => { if (this.pc === pc) this.onPicture(); });
+      }
+    };
+    try {
+      await pc.setRemoteDescription({ type: 'offer', sdp: message.sdp });
+      const answer = await pc.createAnswer();
+      answer.sdp = addFormat(answer.sdp, 'audio', /^opus$/i, 'stereo=1;maxaveragebitrate=256000');
+      await pc.setLocalDescription(answer);
+      await gathered(pc);
+      if (this.pc !== pc) return;
+      api.call('signal', { session, message: { type: 'answer', sdp: cableOnly(pc.localDescription.sdp, address) } });
+    } catch (err) {
+      api.call('note', `could not answer: ${err.name}: ${err.message}`);
+    }
+  }
+
+  stop() {
+    if (this.pc) this.pc.close();
+    this.pc = null;
+    this.read = null;
+    if (this.video.srcObject) this.video.srcObject = null;
+  }
+}
+
+/** Shows an HDMI-to-USB capture adapter. */
+export class Adapter {
+  constructor({ video, onEnd }) {
+    Object.assign(this, { video, onEnd });
+    this.stream = null;
+  }
+
+  static async list() {
+    const looksRight = (label) => /capture|hdmi|cam link|elgato|usb ?video|usb3|avermedia|magewell/i.test(label);
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return devices.filter((d) => d.kind === 'videoinput')
+      .sort((a, b) => looksRight(b.label) - looksRight(a.label));
+  }
+
+  async start(deviceId) {
+    this.stop();
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const camera = devices.find((d) => d.deviceId === deviceId);
+    const sound = camera && camera.groupId && devices.find((d) => d.kind === 'audioinput' && d.groupId === camera.groupId);
+    const video = { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60 } };
+    const audio = sound && { deviceId: { exact: sound.deviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    const get = (a) => navigator.mediaDevices.getUserMedia({ video, audio: a || false });
+    const stream = audio ? await get(audio).catch(() => get(false)) : await get(false);
+    this.stream = stream;
+    stream.getVideoTracks()[0].onended = () => { if (this.stream === stream) { this.stop(); this.onEnd(); } };
+    this.video.srcObject = stream;
+    await this.video.play();
+  }
+
+  stats() {
+    const s = this.stream?.getVideoTracks()[0]?.getSettings() || {};
+    return { width: s.width, height: s.height, fps: Math.round(s.frameRate || 0) };
+  }
+
+  stop() {
+    if (!this.stream) return;
+    this.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    this.stream = null;
+    this.video.srcObject = null;
+  }
+}

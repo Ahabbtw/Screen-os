@@ -1,0 +1,342 @@
+import { Sender, Viewer, Adapter } from './media.js';
+
+const api = window.api;
+const $ = (id) => document.getElementById(id);
+const show = (id, on) => { $(id).hidden = !on; };
+
+let state = await api.call('get-state');
+const sending = state.role === 'send';
+let sendStats = '';
+let soundState = 'off';
+let screens = [];
+let pickedScreen = null;
+let searchingSince = 0;
+
+// ---------- words ----------
+
+const HDMI_HINT = 'You can still use the HDMI adapter route.';
+
+/** What the window says in each situation: [title, detail, buttons]. */
+function wording() {
+  const { phase, name, detail } = state.phase;
+  if (sending && state.permission !== 'granted' && phase !== 'sharing') {
+    return ['Allow screen recording first',
+      'In System Settings, turn on Screen-os under Screen & System Audio Recording. Then reopen the app here.',
+      [['Open System Settings', 'ask-permission', true], ['Reopen Screen-os', 'relaunch']]];
+  }
+  if (phase === 'no-cable') {
+    if (state.pending) return ['Cable found', 'Getting the connection ready. This can take up to a minute the first time.', []];
+    if (sending && state.usb4 === false) {
+      return ['This MacBook has no Thunderbolt port', `A USB-C cable can’t carry the screen from this model to a PC. ${HDMI_HINT}`, []];
+    }
+    return ['Plug in the USB-C cable',
+      `Connect the MacBook straight to the ${sending ? 'PC' : 'PC’s Thunderbolt or USB4 port'}. Use a Thunderbolt or USB4 cable; most charging cables won’t work.`, []];
+  }
+  if (sending) {
+    switch (phase) {
+      case 'waiting': return ['Cable connected', 'Now open Screen-os on the PC.', []];
+      case 'request': return [`Share your screen with ${name}?`, 'Everything on the screen will be visible on that PC until you stop.',
+        [['Share screen', 'accept', true], ['Don’t share', 'decline']]];
+      case 'sharing': return [`${name} can see your screen`, sendStats || 'Starting the video…', [['Stop sharing', 'stop', true]]];
+    }
+  }
+  const mac = name || 'the Mac';
+  const Mac = name || 'The Mac';
+  switch (phase) {
+    case 'searching': return ['Cable connected', 'Now open Screen-os on the MacBook.', []];
+    case 'connecting': return [`Connecting to ${mac}`, 'This takes a second or two.', []];
+    case 'pending': return [`Waiting for ${mac}`, 'On the MacBook, choose Share screen.', [['Cancel', 'leave']]];
+    case 'live': return ['Starting the video', `${Mac} is sharing its screen.`, [['Cancel', 'leave']]];
+    case 'denied': return [`${Mac} didn’t share its screen`, 'Ask again, then choose Share screen on the MacBook.', [['Ask again', 'retry', true]]];
+    case 'stopped': return ['Sharing has stopped', `It was stopped on ${mac}.`, [['Ask again', 'retry', true]]];
+    case 'busy': return [`${Mac} is sharing with another computer`, 'Stop sharing there first, then try again.', [['Try again', 'retry', true]]];
+    case 'failed': return ['The video couldn’t start', detail || 'Something went wrong on the Mac.', [['Try again', 'retry', true]]];
+    case 'version': return ['The two apps don’t match', 'Install the same version of Screen-os on both computers.', [['Try again', 'retry', true]]];
+    case 'left': return ['Disconnected', `You’re no longer viewing ${mac}.`, [['Connect', 'retry', true]]];
+  }
+  return ['Screen-os', '', []];
+}
+
+// ---------- drawing ----------
+
+let drawnButtons = '';
+
+function draw() {
+  const { phase, name } = state.phase;
+  const [title, detail, buttons] = wording();
+  if ($('title').textContent !== title) $('title').textContent = title;
+  if ($('detail').textContent !== detail) $('detail').textContent = detail;
+
+  // Rebuilt only when they change, so a click never lands on a button that was just replaced.
+  if (drawnButtons !== JSON.stringify(buttons)) {
+    drawnButtons = JSON.stringify(buttons);
+    $('actions').replaceChildren(...buttons.map(([label, call, primary]) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.dataset.call = call;
+      if (primary) button.className = 'primary';
+      button.onclick = () => api.call(call);
+      return button;
+    }));
+  }
+
+  const live = phase === 'sharing' || phase === 'live';
+  $('diagram').dataset.link = live ? 'live' : state.links.length ? 'up' : 'none';
+  $('mac-name').textContent = sending ? state.name : name || 'MacBook';
+  $('pc-name').textContent = sending ? name || 'Windows PC' : state.name;
+
+  show('options', sending && state.permission === 'granted' && phase !== 'sharing');
+  $('quality').value = state.settings.quality;
+  $('sound').checked = state.settings.sound;
+
+  const notice = !sending ? ''
+    : phase === 'sharing' && soundState === 'blocked'
+      ? 'The picture is shared, but not the sound. To add it, allow Screen-os under System Audio Recording in System Settings, then share again.'
+      : phase === 'waiting' && state.problem ? `Last time: ${state.problem}` : '';
+  $('notice').textContent = notice;
+  show('notice', !!notice);
+
+  drawScreens(phase === 'request');
+  drawFacts();
+
+  if (phase !== 'searching') searchingSince = 0;
+  else if (!searchingSince) searchingSince = Date.now();
+}
+
+function drawFacts() {
+  const link = state.links[0];
+  const facts = [
+    ['Thunderbolt or USB4 port', state.usb4 === true ? 'Yes' : state.usb4 === false ? 'No' : 'Not seen yet'],
+    ['Cable link', link ? `Connected (${link.label})` : state.pending ? 'Connected, no address yet' : 'Not connected'],
+  ];
+  if (link) facts.push([sending ? 'This Mac’s cable address' : 'This PC’s cable address', link.address]);
+  $('facts').replaceChildren(...facts.flatMap(([term, value]) => {
+    const dt = document.createElement('dt');
+    const dd = document.createElement('dd');
+    dt.textContent = term;
+    dd.textContent = value;
+    return [dt, dd];
+  }));
+  show('manual', !sending && !!link);
+}
+
+let screensFor = null;
+async function drawScreens(wanted) {
+  if (!wanted) { screensFor = null; show('screens', false); return; }
+  if (screensFor === state.phase.name) return;
+  screensFor = state.phase.name;
+  screens = await api.call('list-screens').catch(() => []);
+  if (state.phase.phase !== 'request') return;
+  if (!screens.some((s) => s.id === pickedScreen)) pickedScreen = screens[0]?.id ?? null;
+  if (pickedScreen) api.call('pick-screen', pickedScreen);
+  $('screens').replaceChildren(...screens.map((screen) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('role', 'radio');
+    button.setAttribute('aria-checked', String(screen.id === pickedScreen));
+    if (screen.thumbnail) {
+      const img = document.createElement('img');
+      img.src = screen.thumbnail;
+      img.alt = '';
+      button.append(img);
+    }
+    button.append(screen.name);
+    button.onclick = () => {
+      pickedScreen = screen.id;
+      api.call('pick-screen', screen.id);
+      for (const other of $('screens').children) other.setAttribute('aria-checked', String(other === button));
+    };
+    return button;
+  }));
+  show('screens', screens.length > 1);
+}
+
+const describe = (s) => [s.width && `${s.width} × ${s.height}`, `${s.fps} fps`, s.mbps !== undefined && `${s.mbps.toFixed(1)} Mb/s`].filter(Boolean).join(', ');
+
+// ---------- shared controls ----------
+
+$('recheck').onclick = async () => {
+  $('recheck').disabled = true;
+  await api.call('recheck').catch(() => {});
+  $('recheck').disabled = false;
+};
+$('copy').onclick = async () => {
+  await api.call('copy-report');
+  $('copy').textContent = 'Copied';
+  setTimeout(() => { $('copy').textContent = 'Copy details for help'; }, 1500);
+};
+api.on('state', (next) => { state = next; draw(); if (!sending) onViewState(); });
+
+// ---------- the Mac ----------
+
+if (sending) {
+  document.title = 'Screen-os';
+  const sender = new Sender({
+    onStats: (stats) => { sendStats = describe(stats); draw(); },
+    onSound: (value) => { soundState = value; draw(); },
+  });
+  window.startSending = (info) => { sendStats = ''; sender.start(info, { ...state.settings }); };
+  api.on('signal', (info) => { if (info.message.type === 'answer') sender.answer(info, state.settings); });
+  api.on('stop-sending', () => { sender.reset(); sendStats = ''; });
+  $('quality').onchange = () => api.call('set-settings', { quality: $('quality').value });
+  $('sound').onchange = () => api.call('set-settings', { sound: $('sound').checked });
+}
+
+// ---------- the PC ----------
+
+const video = $('video');
+let mode = 'usb';       // which tab is open
+let watching = null;    // 'cable' | 'hdmi' | null
+let viewer;
+let adapter;
+let statsTimer;
+
+function openViewer(kind, name) {
+  watching = kind;
+  $('viewer-name').textContent = name;
+  show('viewer', true);
+  show('home', false);
+  wake();
+}
+
+function closeViewer() {
+  if (!watching) return;
+  watching = null;
+  show('viewer', false);
+  show('home', true);
+  api.call('fullscreen', false);
+}
+
+function onViewState() {
+  if (state.phase.phase !== 'live' && viewer) {
+    viewer.stop();
+    if (watching === 'cable') closeViewer();
+  }
+}
+
+let idleTimer;
+function wake() {
+  $('viewer').classList.remove('idle');
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => $('viewer').classList.add('idle'), 2500);
+}
+
+if (!sending) {
+  show('sources', true);
+  viewer = new Viewer({
+    video,
+    onPicture: () => { if (mode === 'usb') openViewer('cable', state.phase.name || 'MacBook'); },
+  });
+  adapter = new Adapter({
+    video,
+    onEnd: () => { closeViewer(); api.call('keep-awake', false); hdmiNotice('The adapter was unplugged.'); listAdapters(); },
+  });
+
+  api.on('signal', (info) => { if (info.message.type === 'offer' && mode === 'usb') viewer.offer(info); });
+
+  // tabs
+  for (const tab of $('sources').children) {
+    tab.onclick = () => {
+      if (mode === tab.dataset.source) return;
+      mode = tab.dataset.source;
+      for (const other of $('sources').children) other.setAttribute('aria-pressed', String(other === tab));
+      show('usb', mode === 'usb');
+      show('hdmi', mode === 'hdmi');
+      api.call('pause', mode === 'hdmi');
+      if (mode === 'hdmi') listAdapters();
+    };
+  }
+
+  // viewer controls
+  $('viewer').onpointermove = wake;
+  $('viewer').onpointerdown = wake;
+  $('viewer').onkeydown = wake;
+  video.ondblclick = () => api.call('fullscreen');
+  $('full').onclick = () => api.call('fullscreen');
+  api.on('fullscreen', (on) => { $('full').textContent = on ? 'Exit full screen' : 'Full screen'; });
+  window.addEventListener('keydown', (event) => {
+    if (!watching) return;
+    if (event.key === 'F11') { event.preventDefault(); api.call('fullscreen'); }
+    if (event.key === 'Escape') api.call('fullscreen', false);
+  });
+  $('mute').onclick = () => {
+    video.muted = !video.muted;
+    $('mute').textContent = video.muted ? 'Unmute' : 'Mute';
+  };
+  $('disconnect').onclick = () => {
+    if (watching === 'cable') return api.call('leave');
+    adapter.stop();
+    api.call('keep-awake', false);
+    closeViewer();
+  };
+  $('stats-toggle').onclick = () => {
+    const on = $('stats').hidden;
+    show('stats', on);
+    $('stats-toggle').setAttribute('aria-pressed', String(on));
+    clearInterval(statsTimer);
+    if (on) { statsTimer = setInterval(drawStats, 1000); drawStats(); }
+  };
+
+  // manual address
+  $('manual').onsubmit = async (event) => {
+    event.preventDefault();
+    const ok = await api.call('connect-to', $('address').value);
+    $('manual-error').textContent = ok ? '' : 'That address isn’t on this cable. Copy it from Cable check on the Mac.';
+  };
+  setInterval(() => { // offer help if the Mac isn't found on its own
+    if (searchingSince && Date.now() - searchingSince > 15000 && !$('check').open) { $('check').open = true; searchingSince = Infinity; }
+  }, 1000);
+
+  // HDMI adapter
+  $('hdmi-refresh').onclick = listAdapters;
+  $('hdmi-start').onclick = async () => {
+    const chosen = $('adapter').selectedOptions[0];
+    if (!chosen || !chosen.value) return;
+    hdmiNotice('');
+    $('hdmi-start').disabled = true;
+    try {
+      await adapter.start(chosen.value);
+      openViewer('hdmi', chosen.textContent);
+      api.call('keep-awake', true);
+    } catch (err) {
+      adapter.stop();
+      api.call('note', `adapter failed: ${err.name}: ${err.message}`);
+      hdmiNotice(err.name === 'NotAllowedError'
+        ? 'Windows blocked the adapter. In Settings, Privacy & security, Camera, turn on “Let desktop apps access your camera”.'
+        : 'The adapter didn’t send a picture. Close other apps that use it, check the HDMI cable, then try again.');
+    } finally {
+      $('hdmi-start').disabled = !$('adapter').value;
+    }
+  };
+  navigator.mediaDevices.addEventListener('devicechange', () => { if (mode === 'hdmi' && !watching) listAdapters(); });
+}
+
+function hdmiNotice(text) {
+  $('hdmi-notice').textContent = text;
+  show('hdmi-notice', !!text);
+}
+
+async function listAdapters() {
+  const before = $('adapter').value;
+  const devices = await Adapter.list().catch(() => []);
+  $('adapter').replaceChildren(...(devices.length ? devices : [null]).map((d) => new Option(d ? d.label || 'Unnamed video device' : 'No adapter found', d ? d.deviceId : '')));
+  if (devices.some((d) => d.deviceId === before)) $('adapter').value = before;
+  $('hdmi-start').disabled = !devices.length;
+}
+
+async function drawStats() {
+  if (watching === 'hdmi') { $('stats').textContent = describe(adapter.stats()); return; }
+  const s = viewer.read && await viewer.read().catch(() => null);
+  if (!s) return;
+  const link = state.links.find((l) => l.address === s.route);
+  $('stats').textContent = [
+    describe(s),
+    [s.codec, s.engine].filter(Boolean).join(', '),
+    s.buffer !== undefined && `Buffer ${s.buffer.toFixed(0)} ms`,
+    s.trip !== undefined && `Cable round trip ${s.trip.toFixed(1)} ms`,
+    link ? `Over ${link.label}` : s.route && `Over ${s.route}`,
+  ].filter(Boolean).join('\n');
+}
+
+draw();

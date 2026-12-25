@@ -1,0 +1,88 @@
+{
+  "name": "screen-os",
+  "productName": "Screen-os",
+  "version": "1.0.0",
+  "description": "Show your MacBook screen on a Windows PC over a cable. No Wi-Fi needed.",
+  "main": "src/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/unit/*.test.js",
+    "test:e2e": "node test/e2e/run.js",
+    "build:mac": "electron-builder --mac --publish never",
+    "build:win": "electron-builder --win --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "author": "Ahabbtw",
+  "build": {
+    "appId": "com.ahabbtw.screen-os",
+    "productName": "Screen-os",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "electronLanguages": [
+      "en",
+      "en-US"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "onlyLoadAppFromAsar": true
+    },
+    "mac": {
+      "category": "public.app-category.utilities",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Screen-os-mac-${arch}.${ext}",
+      "icon": "build/icon.png",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "extendInfo": {
+        "NSAudioCaptureUsageDescription": "Screen-os sends your Mac's sound to the PC together with the picture.",
+        "NSLocalNetworkUsageDescription": "Screen-os uses this to reach the PC on the other end of the cable."
+      }
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "artifactName": "Screen-os-windows-setup.${ext}",
+      "oneClick": true,
+      "perMachine": false
+    },
+    "portable": {
+      "artifactName": "Screen-os-windows.${ext}"
+    }
+  }
+}

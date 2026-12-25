@@ -1,0 +1,113 @@
+:root {
+  color-scheme: light dark;
+  --ground: #f3f4f1;
+  --panel: #ffffff;
+  --ink: #171b1e;
+  --quiet: #5a6268;
+  --edge: #cfd3cd;
+  --copper: #a94c1b;
+  --on-copper: #ffffff;
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #14181a;
+    --panel: #1d2225;
+    --ink: #eceeea;
+    --quiet: #a3abaf;
+    --edge: #3a4246;
+    --copper: #ea9160;
+    --on-copper: #1b0f08;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--ground); color: var(--ink); min-height: 100vh; user-select: none; -webkit-user-select: none; }
+main { max-width: 560px; margin: 0 auto; padding: 28px 24px 36px; }
+h1 { font-size: 24px; line-height: 1.25; font-weight: 650; margin: 0 0 6px; text-wrap: balance; }
+p { margin: 0; color: var(--quiet); text-wrap: pretty; }
+.hidden-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+button, select, input { font: inherit; color: inherit; }
+button { background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; padding: 8px 16px; cursor: pointer; }
+button:hover { border-color: var(--quiet); }
+button.primary { background: var(--copper); border-color: var(--copper); color: var(--on-copper); font-weight: 600; }
+button.primary:hover { filter: brightness(1.08); }
+button:disabled { opacity: .5; cursor: default; }
+select, input:not([type=checkbox]) { background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; padding: 7px 10px; }
+input[type=checkbox] { width: 17px; height: 17px; margin: 0; accent-color: var(--copper); }
+:focus-visible { outline: 2px solid var(--copper); outline-offset: 2px; }
+
+.switch { display: flex; width: fit-content; margin: 0 auto 28px; border: 1px solid var(--edge); border-radius: 10px; padding: 3px; background: var(--panel); }
+.switch button { border: 0; background: none; border-radius: 7px; padding: 6px 18px; color: var(--quiet); }
+.switch button[aria-pressed=true] { background: var(--ink); color: var(--ground); }
+
+/* The two computers and the cable between them: this is the app's status light. */
+#diagram { margin: 0 0 24px; }
+#diagram svg { display: block; width: 100%; height: auto; overflow: visible; }
+.machine { fill: var(--panel); stroke: var(--quiet); stroke-width: 2; stroke-linejoin: round; transition: fill .4s, stroke .4s; }
+.wire { fill: none; stroke: var(--edge); stroke-width: 4; stroke-linecap: round; transition: stroke .4s; }
+.plug { fill: var(--edge); transition: transform .45s cubic-bezier(.3, 1.3, .5, 1), fill .4s; }
+.flow { fill: none; stroke: none; stroke-width: 4; stroke-linecap: round; stroke-dasharray: 2 18; }
+#diagram[data-link=up] .wire, #diagram[data-link=live] .wire { stroke: var(--copper); }
+#diagram[data-link=up] .plug, #diagram[data-link=live] .plug { fill: var(--copper); }
+#diagram[data-link=up] .plug.left, #diagram[data-link=live] .plug.left { transform: translateX(8px); }
+#diagram[data-link=up] .plug.right, #diagram[data-link=live] .plug.right { transform: translateX(-8px); }
+#diagram[data-link=live] .machine rect { fill: var(--copper); stroke: var(--copper); }
+#diagram[data-link=live] .flow { stroke: var(--panel); animation: flow .9s linear infinite; }
+@keyframes flow { to { stroke-dashoffset: -20; } }
+figcaption { display: flex; justify-content: space-between; margin-top: 8px; font-size: 13px; color: var(--quiet); }
+figcaption span { width: 34.6%; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+#status { text-align: center; min-height: 82px; }
+#actions { display: flex; justify-content: center; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+#actions:empty { display: none; }
+#notice { text-align: center; margin-top: 14px; font-size: 14px; }
+
+#screens { display: flex; gap: 12px; justify-content: center; margin-top: 18px; flex-wrap: wrap; }
+#screens button { padding: 6px 6px 4px; width: 164px; font-size: 13px; }
+#screens button[aria-checked=true] { border-color: var(--copper); box-shadow: 0 0 0 1px var(--copper); }
+#screens img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: contain; background: #000; border-radius: 4px; margin-bottom: 4px; }
+
+fieldset { border: 0; border-top: 1px solid var(--edge); margin: 26px 0 0; padding: 18px 0 0; display: grid; gap: 12px; }
+fieldset label { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+fieldset label.check { justify-content: flex-start; gap: 9px; }
+
+details { border-top: 1px solid var(--edge); margin-top: 20px; padding-top: 14px; }
+summary { cursor: pointer; color: var(--quiet); width: fit-content; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 20px; margin: 14px 0; }
+dt { color: var(--quiet); }
+dd { margin: 0; text-align: right; user-select: text; -webkit-user-select: text; overflow-wrap: anywhere; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; }
+#manual { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 0 0 14px; }
+#manual input { width: 160px; }
+#manual-error { flex-basis: 100%; color: var(--ink); font-size: 14px; }
+#manual-error:empty { display: none; }
+
+#hdmi p + ol { margin-top: 16px; }
+#hdmi ol { padding-left: 20px; margin: 0 0 20px; display: grid; gap: 6px; }
+#hdmi label { display: block; margin-bottom: 6px; }
+#hdmi select { width: 100%; margin-bottom: 16px; }
+#hdmi-notice { margin-top: 14px; color: var(--ink); }
+
+#viewer { position: fixed; inset: 0; background: #000; }
+#viewer.idle { cursor: none; }
+#video { width: 100%; height: 100%; object-fit: contain; display: block; }
+#controls {
+  position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); max-width: calc(100% - 24px);
+  display: flex; align-items: center; gap: 6px; padding: 8px 8px 8px 16px;
+  background: #14181aee; color: #eceeea; border: 1px solid #3a4246; border-radius: 12px; transition: opacity .25s;
+}
+#viewer.idle #controls:not(:focus-within) { opacity: 0; pointer-events: none; }
+#controls button { background: none; border-color: transparent; padding: 6px 12px; white-space: nowrap; }
+#controls button:hover, #controls button[aria-pressed=true] { background: #2c3337; }
+#viewer-name { margin-right: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#stats {
+  position: absolute; top: 16px; left: 16px; margin: 0; padding: 10px 14px; border-radius: 8px;
+  background: #14181ae0; color: #eceeea; font: 12px/1.6 ui-monospace, "SF Mono", Consolas, monospace;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}

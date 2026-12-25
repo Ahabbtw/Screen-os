@@ -19,6 +19,7 @@ You need macOS 13 or newer. Sound needs macOS 14.2 or newer.
 2. Open Screen-os. The app isn't registered with Apple, so macOS blocks it the first time. Go to **System Settings > Privacy & Security**, scroll down, and choose **Open Anyway**.
 3. Allow **Screen & System Audio Recording** when the app asks, then reopen it.
 4. Allow **Local Network** when macOS asks. If it also asks about incoming network connections, choose **Allow**.
+5. The first time you share, macOS asks separately about recording system audio. Choose **Allow** to include the sound. The picture works either way.
 
 If macOS says the app is damaged or won't offer **Open Anyway**, run this in Terminal and open the app again:
 

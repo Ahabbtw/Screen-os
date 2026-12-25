@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, build: 'build:mac', artifact: Screen-os-mac }
+          - { os: macos-15, build: 'build:mac', artifact: Screen-os-mac }
           - { os: macos-15-intel, build: 'build:mac', artifact: Screen-os-mac-checked-on-intel }
           - { os: windows-latest, build: 'build:win', artifact: Screen-os-windows }
     runs-on: ${{ matrix.os }}

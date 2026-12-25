@@ -18,7 +18,7 @@ You need macOS 13 or newer. Sound needs macOS 14.2 or newer.
 1. Open the `.dmg` and drag Screen-os to **Applications**. Use `arm64` for M-series MacBooks and `x64` for Intel ones.
 2. Open Screen-os. The app isn't registered with Apple, so macOS blocks it the first time. Go to **System Settings > Privacy & Security**, scroll down, and choose **Open Anyway**.
 3. Allow **Screen & System Audio Recording** when the app asks, then reopen it.
-4. Allow **Local Network** when macOS asks.
+4. Allow **Local Network** when macOS asks. If it also asks about incoming network connections, choose **Allow**.
 
 If macOS says the app is damaged or won't offer **Open Anyway**, run this in Terminal and open the app again:
 
@@ -28,7 +28,7 @@ xattr -dr com.apple.quarantine /Applications/Screen-os.app
 
 ## If it doesn't work
 
-- **The PC's browser can't open the address:** check that both computers are on the same Wi-Fi, not one on a guest network, and turn off any VPN. Many office, school and hotel networks stop computers from reaching each other. The next tip gets around that.
+- **The PC's browser can't open the address:** check that both computers are on the same Wi-Fi, not one on a guest network, and turn off any VPN. On the Mac, look in **System Settings > Network > Firewall > Options** and make sure Screen-os isn't blocked. Many office, school and hotel networks stop computers from reaching each other. The next tip gets around that.
 - **No shared Wi-Fi, or it's blocked:** on the PC, turn on **Settings > Network & internet > Mobile hotspot**, join that hotspot from the Mac, and use the new address the Mac shows.
 - **The page opens but the video doesn't start:** on the Mac, turn on Screen-os under **System Settings > Privacy & Security > Local Network**. If it still fails, choose **Use basic mode**.
 - **The picture stutters:** choose **Fastest** under Picture on the Mac, or use 5 GHz Wi-Fi.

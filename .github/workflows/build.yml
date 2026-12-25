@@ -14,6 +14,7 @@ jobs:
       matrix:
         include:
           - { os: macos-latest, build: 'build:mac', artifact: Screen-os-mac }
+          - { os: macos-15-intel, build: 'build:mac', artifact: Screen-os-mac-checked-on-intel }
           - { os: windows-latest, build: 'build:win', artifact: Screen-os-windows }
     runs-on: ${{ matrix.os }}
     steps:
@@ -41,7 +42,10 @@ jobs:
         shell: bash
         timeout-minutes: 3
         run: |
-          if [ "$RUNNER_OS" = macOS ]; then codesign --verify --deep --strict dist/mac-arm64/Screen-os.app; app=dist/mac-arm64/Screen-os.app/Contents/MacOS/Screen-os
+          if [ "$RUNNER_OS" = macOS ]; then
+            for bundle in dist/mac/Screen-os.app dist/mac-arm64/Screen-os.app; do codesign --verify --deep --strict "$bundle"; done
+            [ "$RUNNER_ARCH" = ARM64 ] && folder=mac-arm64 || folder=mac
+            app=dist/$folder/Screen-os.app/Contents/MacOS/Screen-os
           else app=dist/win-unpacked/Screen-os.exe; fi
           code=0; "$app" --report > report.txt || code=$?
           cat report.txt

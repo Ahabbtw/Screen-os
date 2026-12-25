@@ -76,6 +76,7 @@ async function checkPicture(page, name) {
     await step('basic mode', async () => {
       await page.mouse.move(300, 300); await page.mouse.move(310, 310);
       await page.click('#leave');
+      await title(page, 'Disconnected');
       await title(mac, 'Ready to share');
       await page.evaluate(() => document.getElementById('basic').click());
       await title(mac, 'Share your screen with');

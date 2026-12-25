@@ -121,8 +121,9 @@ function connect(basic, again = false) {
 $('go').onclick = () => connect(false);
 $('basic').onclick = () => connect(true);
 $('leave').onclick = async () => {
+  const leaving = events;
   await post({ type: 'bye' });
-  finish('Disconnected', 'You’re no longer viewing the Mac.', { button: 'Connect' });
+  if (events === leaving) finish('Disconnected', 'You’re no longer viewing the Mac.', { button: 'Connect' });
 };
 $('mute').onclick = () => {
   $('video').muted = !$('video').muted;

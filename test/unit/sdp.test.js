@@ -2,10 +2,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 const load = async () => {
   globalThis.window = globalThis.window || { api: {} };
-  return import(path.join(__dirname, '../../src/ui/media.js'));
+  return import(pathToFileURL(path.join(__dirname, '../../src/ui/media.js')).href);
 };
 const SDP = [
   'v=0', 'm=audio 9 UDP/TLS/RTP/SAVPF 111 9', 'c=IN IP4 192.168.1.5', 'a=rtpmap:111 opus/48000/2', 'a=fmtp:111 minptime=10;useinbandfec=1', 'a=rtpmap:9 G722/8000',

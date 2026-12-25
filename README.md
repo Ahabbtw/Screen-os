@@ -29,6 +29,12 @@ xattr -dr com.apple.quarantine /Applications/Screen-os.app
 
 ## If it doesn't work
 
+- **macOS keeps asking for screen recording, even though it's allowed:** this can happen after updating, because macOS ties the permission to one exact copy of the app. Run this in Terminal on the Mac, open Screen-os from **Applications**, allow it once more, and choose **Quit & Reopen**.
+
+  ```bash
+  osascript -e 'quit app "Screen-os"'; tccutil reset All com.ahabbtw.screen-os
+  ```
+
 - **The PC's browser can't open the address:** check that both computers are on the same Wi-Fi, not one on a guest network, and turn off any VPN. On the Mac, look in **System Settings > Network > Firewall > Options** and make sure Screen-os isn't blocked. Many office, school and hotel networks stop computers from reaching each other. The next tip gets around that.
 - **No shared Wi-Fi, or it's blocked:** on the PC, turn on **Settings > Network & internet > Mobile hotspot**, join that hotspot from the Mac, and use the new address the Mac shows.
 - **The page opens but the video doesn't start:** on the Mac, turn on Screen-os under **System Settings > Privacy & Security > Local Network**. If it still fails, choose **Use basic mode**.
